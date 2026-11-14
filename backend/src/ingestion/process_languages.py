@@ -140,7 +140,8 @@ class BaseSOPProcessor:
             "sop_title": doc_title,
             "document_number": sop_meta.get("document_number", "Unknown"),
             "version_number": sop_meta.get("version_number", "Unknown"),
-            "status": "Active",
+            # Approval gate: never retrievable until the metadata is approved (e-signed)
+            "status": "PendingReview",
             "language": sop_meta.get("language", "unknown"),
             "ingestion_date": sop_meta.get("ingestion_date", "unknown")
         }

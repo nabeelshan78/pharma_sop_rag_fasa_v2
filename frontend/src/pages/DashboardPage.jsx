@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import Fuse from 'fuse.js';
 import * as XLSX from 'xlsx';
-import { fetchSops, deleteSop, ingestSops, updateSopStatus, getIngestStatus, logExportAction, acknowledgeIngest } from '../services/api';
+import { fetchSops, deleteSop, ingestSops, updateSopStatus, getIngestStatus, logExportAction } from '../services/api';
 import FileUploader from '../components/FileUploader';
 import GmpSignatureModal from '../components/GmpSignatureModal';
 import MetadataEditModal from '../components/MetadataEditModal';
@@ -115,19 +115,23 @@ const DashboardPage = () => {
         setIngesting(false);
         stopPolling(); // If idle/done, stop wasting API calls
 
-        if (status.state === 'completed') {
-          // Check if there are newly ingested SOPs to review
-          if (status.ingested_sops && status.ingested_sops.length > 0) {
-            setMetadataModal({ open: true, sops: status.ingested_sops });
-            setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 }); // reset status so we don't repeatedly show modal
-          } else {
-            // Safety Refresh logic: wait 1 second, refresh, and reset UI completely
-            setTimeout(() => {
-              console.log("🔄 Safety Refresh Complete");
-              loadFiles();
-              setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 });
-            }, 1000);
+        // Documents awaiting the mandatory e-signed metadata approval (computed by the backend:
+        // the last ingestion batch + any document still in PendingReview). They are NOT
+        // retrievable by the AI until approved, and the approval window cannot be dismissed.
+        const pendingReview = Array.isArray(status.pending_review) ? status.pending_review : [];
+
+        if (pendingReview.length > 0) {
+          setMetadataModal({ open: true, sops: pendingReview });
+          if (status.state === 'completed') {
+            setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 }); // hide the finished progress bar behind the window
           }
+        } else if (status.state === 'completed') {
+          // Safety Refresh logic: wait 1 second, refresh, and reset UI completely
+          setTimeout(() => {
+            console.log("🔄 Safety Refresh Complete");
+            loadFiles();
+            setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 });
+          }, 1000);
         }
       }
     } catch (err) {
@@ -182,6 +186,15 @@ const DashboardPage = () => {
       await ingestSops(incremental, justification);
       startPolling(); // Start the 2s loop immediately
     } catch (e) {
+      if (e.response?.status === 409) {
+        // A previous ingestion's metadata review is still pending (not yet e-signed).
+        // Show the reason and bring up the metadata window so it can be signed.
+        const detail = e.response?.data?.detail;
+        toast.error(typeof detail === 'string' && detail ? detail : "Metadata review pending. Please approve it with your electronic signature first.");
+        setIngesting(false);
+        checkStatus();
+        return;
+      }
       toast.error("Failed to start ingestion");
       setIngesting(false);
     }
@@ -203,7 +216,9 @@ const DashboardPage = () => {
       }
       toast.success(`SOP marked as ${newStatus}`);
     } catch (e) {
-      toast.error("Failed to update status");
+      // Show the backend's reason (e.g. "Only one version of a document can be active ...")
+      const detail = e.response?.data?.detail;
+      toast.error(typeof detail === 'string' && detail ? detail : "Failed to update status", { duration: 6000 });
     }
   };
 
@@ -416,6 +431,7 @@ const DashboardPage = () => {
                 <option value="All">All Status</option>
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
+                <option value="PendingReview">Pending Review</option>
                 <option value="Rejected">Rejected</option>
                 <option value="Failed">Failed</option>
               </select>
@@ -507,6 +523,10 @@ const DashboardPage = () => {
                       ) : sop.status === 'Inactive' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
                           <XCircle size={10} /> Inactive
+                        </span>
+                      ) : sop.status === 'PendingReview' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-700" title="Awaiting signed metadata approval — not retrievable by the AI">
+                          <Shield size={10} /> Pending Review
                         </span>
                       ) : sop.status === 'Rejected' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-700">
@@ -607,6 +627,11 @@ const DashboardPage = () => {
                       {selectedSop.status}
                     </span>
                   </div>
+                ) : selectedSop.status === 'PendingReview' ? (
+                  <div className="p-3 bg-indigo-50 rounded-lg border border-indigo-200 text-xs text-indigo-800">
+                    <span className="font-bold block mb-1">🔒 Pending metadata review.</span>
+                    This document is not available to the AI. It becomes Active only when its metadata is approved with an electronic signature in the Verify Extracted Metadata window.
+                  </div>
                 ) : (
                   <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-800">
                     <span className="font-bold block mb-1">⚠️ Cannot activate this document.</span>
@@ -697,20 +722,15 @@ const DashboardPage = () => {
         message={`Authorize marking the document "${sops.find(s => s.filename === statusToggleModal.filename)?.original_filename || statusToggleModal.filename}" as ${statusToggleModal.newStatus}.`}
       />
 
-      {/* Post-Ingestion Metadata Edit Modal */}
+      {/* Post-Ingestion Metadata Review Modal.
+          It cannot be dismissed: it closes ONLY after the metadata is accepted with an
+          electronic signature. The backend clears the pending review in that same signed request. */}
       <MetadataEditModal
         open={metadataModal.open}
         sops={metadataModal.sops}
-        onClose={async () => {
+        onFinalized={() => {
           setMetadataModal({ open: false, sops: [] });
-          setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 }); // Optimistic reset locally
-          try { await acknowledgeIngest(); } catch (e) { }
-          loadFiles();
-        }}
-        onSaved={async () => {
-          setMetadataModal({ open: false, sops: [] });
-          setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 }); // Optimistic reset locally
-          try { await acknowledgeIngest(); } catch (e) { }
+          setIngestStatus({ state: 'idle', message: 'Ready', progress: 0 });
           loadFiles();
         }}
       />

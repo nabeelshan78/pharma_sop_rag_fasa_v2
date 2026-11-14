@@ -222,16 +222,13 @@ class QdrantManager:
         doc_num = first_node.metadata.get("document_number")
         sop_title = first_node.metadata.get("sop_title", "Unknown Title")
         
-        incoming_version = self._safe_float(first_node.metadata.get("version_number"), 1.0)
-
-        # 2. DETERMINE STATUS
-        # Only run check if we actually have a Document Number to check against
-        if doc_num:
-            determined_status = self._resolve_version_status(doc_num, sop_title, incoming_version, audit_context)
-        else:
-            # Fallback if metadata extraction failed (e.g. poor PDF parsing)
-            print("⚠️ No Document Number found in metadata. Defaulting to Active.")
-            determined_status = "Active"
+        # 2. DETERMINE STATUS — APPROVAL GATE
+        # Newly ingested chunks are NEVER active on insertion. They are stored as
+        # 'PendingReview', which every retriever excludes (they only search 'Active'),
+        # so the AI cannot read them until their metadata is approved with an
+        # electronic signature (PUT /sops/metadata in main.py). Version supersession
+        # (deactivating older versions) also happens at approval time, not here.
+        determined_status = "PendingReview"
 
         # 3. APPLY STATUS TO ALL INCOMING NODES
         for node in nodes:

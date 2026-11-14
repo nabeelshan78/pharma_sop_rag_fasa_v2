@@ -250,58 +250,17 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                 result_index = index_pipe.run(nodes)
                 
                 if result_index:
-                    # Invalidate Older Versions & Set Current to Active
-                    import re
-                    # Simple heuristic version float extraction
-                    def parse_ver(v_str):
-                        m = re.search(r'([\d.]+)', str(v_str))
-                        if m:
-                            try:
-                                return float(m.group(1))
-                            except ValueError:
-                                return 0.0
-                        return 0.0
-                        
-                    current_v = parse_ver(extracted_version)
-                    
-                    from qdrant_client import models as rest_models
-                    qclient = index_pipe.db_manager.client if index_pipe.db_manager else None
-                    
-                    is_incoming_outdated = False
-                    
-                    for sib_id, sib_ver in siblings:
-                        if sib_id == sop_id: continue
-                        sib_v = parse_ver(sib_ver)
-                        if sib_v <= current_v:
-                            change_document_status(sib_id, "Inactive")
-                            if qclient:
-                                scroll_filter = rest_models.Filter(
-                                    must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=sib_id))]
-                                )
-                                qclient.set_payload(
-                                    collection_name=CFG.COLLECTION_NAME, 
-                                    payload={"status": "Inactive"}, 
-                                    points=scroll_filter
-                                )
-                        elif sib_v > current_v:
-                            # A newer sibling already exists!
-                            is_incoming_outdated = True
-                    
-                    # Mark current as Active OR Inactive depending on if we found a newer sibling
-                    final_status = "Inactive" if is_incoming_outdated else "Active"
-                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, final_status)
-                    
-                    # Also update Qdrant payload if it's inactive
-                    if is_incoming_outdated and qclient:
-                        scroll_filter = rest_models.Filter(
-                            must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=sop_id))]
-                        )
-                        qclient.set_payload(
-                            collection_name=CFG.COLLECTION_NAME, 
-                            payload={"status": "Inactive"}, 
-                            points=scroll_filter
-                        )
-                    
+                    # =================================================================
+                    # APPROVAL GATE: ingestion NEVER activates a document.
+                    # Its chunks were stored as 'PendingReview' (excluded from all AI
+                    # retrieval) and the registry is set to 'PendingReview' too.
+                    # The document becomes Active — and older versions are superseded —
+                    # only when its metadata is approved with an electronic signature
+                    # (PUT /sops/metadata in main.py). Until then, the currently approved
+                    # version of the SOP (if any) stays available unchanged.
+                    # =================================================================
+                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "PendingReview")
+
                     if audit_context:
                         from src.audit.logger import log_audit_event
                         log_audit_event(
@@ -315,12 +274,13 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                                 "doc_number": extracted_doc_num, 
                                 "title": extracted_title, 
                                 "version_parsed": extracted_version,
-                                "sop_id": sop_id
+                                "sop_id": sop_id,
+                                "status": "PendingReview"
                             }
                         )
-                    
+
                     update_ui_status(base_percent + file_weight, f"Saved ({current_step}/{total_files}): {original_filename}")
-                    print(f"   ✅ Indexed: {filename} ({original_filename})")
+                    print(f"   ✅ Indexed: {filename} ({original_filename}) -> PendingReview (awaiting signed metadata approval)")
                 else:
                     print(f"   ⚠️ Indexing returned None for {filename}")
             else:

@@ -269,9 +269,9 @@ The system creates a Super Admin account on first boot:
 ### SOP Management Dashboard
 - **Upload** PDF files (single or batch).
 - **Ingest** pending files to process and index them into the vector database.
-- **Activate/Deactivate** SOPs without deleting them — deactivated SOPs are excluded from search results.
+- **Activate/Deactivate** approved SOPs without deleting them — deactivated SOPs are excluded from search results. Documents in *Pending Review* cannot be activated with this switch. **Only one version of a document can be active** (versions are identified by their verified document number): a version cannot be activated while another version of the same document is active — deactivate the active version first.
 - **Delete** SOPs permanently (with GMP e-signature confirmation).
-- **Edit Metadata** — manually correct document number, title, or version if auto-extraction was incomplete.
+- **Approval gate — Verify Metadata (mandatory e-signature)** — ingestion and approval are two separate steps. Ingestion never activates a document: every newly ingested document is placed in **Pending Review**, and the AI cannot retrieve it (Chat and Key Terms only search *Active* documents). A *Verify Extracted Metadata* window then opens so you can correct the document number, title, or version. It cannot be skipped or closed: the metadata must be approved with an electronic signature (User ID + password + justification). Only that signed approval makes the documents **Active**; if a newer approved version of the same document already exists, the approved document becomes *Inactive*, and an approved newer version automatically supersedes older ones. Until it is signed, the window re-opens whenever SOP Management is opened, and a new ingestion cannot be started.
 - View ingestion status, document language, and version history.
 
 ### Audit Trail

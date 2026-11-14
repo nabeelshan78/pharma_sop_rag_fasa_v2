@@ -95,7 +95,8 @@ def main(incremental=True, shared_engine=None):
                     extracted_doc_num = nodes[0].metadata.get("document_number", "Unknown Doc")
                     extracted_version = nodes[0].metadata.get("version_number", "v1.0")
                     extracted_title = nodes[0].metadata.get("sop_title", "Unknown Title")
-                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "Active")
+                    # Approval gate: never activate on ingestion; activation only via signed metadata approval
+                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "PendingReview")
                     
             except Exception as e:
                 print(f"Failed {filename}: {e}")

@@ -865,13 +865,51 @@ async def update_sop_status(request: Request, update: SopStatusUpdate, current_u
             details=json.dumps({"endpoint": "SOP Management"})
         )
         raise HTTPException(403, "Access Denied")
-    
+
+    # APPROVAL GATE: only approved documents (Active/Inactive) can be toggled.
+    # A 'PendingReview' document becomes Active ONLY through the electronically
+    # signed metadata approval (PUT /sops/metadata) — never through this switch.
+    # (Imported locally: this function imports the same name again further down,
+    #  which makes it a local variable for the whole function.)
+    from src.auth.database import get_document_by_sop_id
+    current_doc = get_document_by_sop_id(update.filename)
+    if current_doc and current_doc[5] not in ("Active", "Inactive"):
+        if current_doc[5] == "PendingReview":
+            raise HTTPException(400, "This document is pending metadata review. It can only be activated by approving its metadata with an electronic signature.")
+        raise HTTPException(400, f"Documents with status '{current_doc[5]}' cannot be activated or deactivated.")
+
+    # ONE ACTIVE VERSION PER DOCUMENT: a version cannot be activated by hand while another
+    # version of the same document (same verified document number) is Active.
+    if update.active and current_doc and current_doc[5] != "Active":
+        conflicts = _active_versions_of(current_doc[2], exclude_sop_id=update.filename)
+        if conflicts:
+            log_audit_event(
+                event_category="SOP",
+                event_action="SOP_STATUS_CHANGE_REJECTED",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent"),
+                previous_value=current_doc[5],
+                new_value="Active",
+                justification=update.justification,
+                details=json.dumps({
+                    "sop_id": update.filename,
+                    "doc_number": current_doc[2],
+                    "version": current_doc[4],
+                    "reason": "Only one version of a document can be active",
+                    "active_versions": [{"sop_id": c[0], "original_filename": c[1], "version": c[4]} for c in conflicts]
+                })
+            )
+            active_desc = ", ".join(f"version {c[4]} ({c[1]})" for c in conflicts)
+            raise HTTPException(409, f"Only one version of a document can be active. {current_doc[2]} {active_desc} is currently active — deactivate it first.")
+
     engine = rag_engine_ref.get("engine")
     if not engine:
         raise HTTPException(503, "Neural Engine not ready")
 
     from qdrant_client import models as rest_models
-    
+
     try:
         client = engine.index.vector_store.client
         new_status = "Active" if update.active else "Inactive"
@@ -940,69 +978,495 @@ class MetadataUpdateItem(BaseModel):
 
 class MetadataUpdateRequest(BaseModel):
     updates: List[MetadataUpdateItem]
+    # Electronic signature of the reviewer (21 CFR Part 11) — always required
+    username: str
+    password: str
+    justification: str
+
+# --- POST-INGESTION METADATA REVIEW HELPERS ---
+
+def _read_ingest_status() -> dict:
+    """Returns the current ingestion status JSON, or {} if it is missing/unreadable."""
+    try:
+        if os.path.exists(STATUS_FILE):
+            with open(STATUS_FILE, "r") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception as e:
+        print(f"Failed to read ingest status: {e}")
+    return {}
+
+def _pending_metadata_review_ids(status_data: dict) -> set:
+    """
+    Returns the sop_ids of the last COMPLETED ingestion batch recorded in the status
+    file (the batch whose metadata window must be signed). Empty for any other state.
+    """
+    if status_data.get("state") != "completed":
+        return set()
+    docs = status_data.get("ingested_sops") or []
+    return {d.get("sop_id") for d in docs if isinstance(d, dict) and d.get("sop_id")}
+
+def _pending_review_documents(status_data: dict) -> list:
+    """
+    Documents awaiting the electronically signed metadata approval:
+      1. every still-existing document of the last completed ingestion batch, and
+      2. every document whose status is 'PendingReview' (e.g. left behind by an
+         ingestion that was interrupted by a crash/restart), so an unapproved
+         document can never be orphaned without a way to approve it.
+    Values come from the live registry. Each item has the keys the metadata
+    window uses: sop_id, original_filename, document_number, document_title,
+    version_number, status.
+    """
+    docs_now = {d[0]: d for d in get_all_documents()}
+
+    def _as_item(db_doc):
+        return {
+            "sop_id": db_doc[0],
+            "original_filename": db_doc[1],
+            "document_number": db_doc[2],
+            "document_title": db_doc[3],
+            "version_number": db_doc[4],
+            "status": db_doc[5],
+        }
+
+    result, seen = [], set()
+    if status_data.get("state") == "completed":
+        for d in status_data.get("ingested_sops") or []:
+            sop_id = d.get("sop_id") if isinstance(d, dict) else None
+            if not sop_id or sop_id in seen or sop_id not in docs_now:
+                continue
+            seen.add(sop_id)
+            result.append(_as_item(docs_now[sop_id]))
+    for sop_id, db_doc in docs_now.items():
+        if db_doc[5] == "PendingReview" and sop_id not in seen:
+            seen.add(sop_id)
+            result.append(_as_item(db_doc))
+    return result
+
+def _qdrant_set_sop_payload(sop_id: str, fields: dict) -> bool:
+    """
+    Sets payload fields (e.g. status, metadata) on every Qdrant point of one SOP.
+    Uses the live engine's Qdrant client when available; if the engine is offline,
+    connects directly so approvals can still be processed.
+    Returns True on success, False on failure (never raises).
+    """
+    client = None
+    own_client = False
+    try:
+        from qdrant_client.http import models as rest_models
+        engine = rag_engine_ref.get("engine")
+        db_manager = getattr(engine, "db_manager", None) if engine else None
+        client = getattr(db_manager, "client", None) if db_manager is not None else None
+        if client is None:
+            from qdrant_client import QdrantClient
+            client = QdrantClient(url=CFG.QDRANT_URL, timeout=CFG.QDRANT_TIMEOUT)
+            own_client = True
+        client.set_payload(
+            collection_name=CFG.COLLECTION_NAME,
+            payload=fields,
+            points=rest_models.Filter(
+                must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=sop_id))]
+            )
+        )
+        return True
+    except Exception as e:
+        print(f"Warning: Failed to update Qdrant payload for {sop_id}: {e}")
+        return False
+    finally:
+        if own_client and client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+# Document numbers that mean "unknown" — such documents are never treated as
+# versions of each other during approval.
+_UNKNOWN_DOC_NUMBERS = {"", "unknown", "unknown doc", "---", "-", "n/a", "na", "none", "null"}
+
+def _doc_number_key(doc_number) -> str:
+    """
+    Identity of a document across its versions = its VERIFIED document number
+    (trimmed, case-insensitive). Returns "" for unknown/placeholder numbers, which
+    are never grouped as versions of each other.
+    """
+    key = (doc_number or "").strip().lower()
+    return "" if key in _UNKNOWN_DOC_NUMBERS else key
+
+def _active_versions_of(doc_number, exclude_sop_id: str = None) -> list:
+    """
+    Registry rows of the ACTIVE versions of a document (same verified document number),
+    optionally excluding one sop_id. Used to enforce: ONE active version per document.
+    """
+    key = _doc_number_key(doc_number)
+    if not key:
+        return []
+    return [d for d in get_all_documents()
+            if d[0] != exclude_sop_id and d[5] == "Active" and _doc_number_key(d[2]) == key]
+
+def _parse_version_number(version) -> tuple:
+    """
+    Comparable version key from the first number in a version string:
+    '2.0' -> (2,), 'Rev. 2.1' -> (2, 1), 'V1.10' -> (1, 10), no number -> ().
+    Trailing zero components are dropped so '1' == '1.0' == '1.0.0'.
+    """
+    m = re.search(r'\d+(?:\.\d+)*', str(version or ""))
+    if not m:
+        return ()
+    parts = [int(p) for p in m.group(0).split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+def _plan_approval(sop_id: str, doc_number: str, version: str):
+    """
+    Decides the status a PendingReview document receives when its metadata is
+    approved, using the APPROVED document number + version (same rules the
+    ingestion pipeline applied before approval gating existed):
+      - a newer approved version (Active/Inactive) of the same document exists -> 'Inactive'
+      - otherwise -> 'Active', and older/equal Active versions are superseded.
+    Only approved versions take part (PendingReview/Pending/Rejected/Failed are ignored).
+    Reads the registry fresh, so several versions approved in one signing resolve correctly.
+    Returns (final_status, [registry rows of Active versions to supersede]).
+    """
+    key = _doc_number_key(doc_number)
+    if not key:
+        return "Active", []
+
+    current_v = _parse_version_number(version)
+    supersede = []
+    for sib in get_all_documents():
+        # sib: (sop_id, original_filename, doc_number, title, version, status, ingested_at, file_hash)
+        if sib[0] == sop_id or _doc_number_key(sib[2]) != key:
+            continue
+        if sib[5] not in ("Active", "Inactive"):
+            continue
+        if _parse_version_number(sib[4]) > current_v:
+            return "Inactive", []          # a newer approved version already exists
+        if sib[5] == "Active":
+            supersede.append(sib)
+    return "Active", supersede
 
 @app.put("/sops/metadata")
 async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest, current_user: dict = Depends(get_current_user)):
+    """
+    Signed metadata review & APPROVAL (the approval gate).
+    Accepting ALWAYS requires the reviewer's electronic signature (username + password,
+    verified here on the server) and a justification — even when no field was changed.
+    This is the ONLY place where a 'PendingReview' document becomes retrievable:
+    ingestion never activates documents.
+    """
     if "sop:upload" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
-    
-    engine = rag_engine_ref.get("engine")
-    if not engine:
-        raise HTTPException(503, "Neural Engine not ready")
-        
+
+    ip_address = request.client.host if request.client else None
+    device_info = request.headers.get("User-Agent")
+
+    if not payload.updates:
+        raise HTTPException(400, "No documents were submitted for metadata review.")
+
+    justification = (payload.justification or "").strip()
+    if not justification:
+        raise HTTPException(400, "A justification is required to sign the metadata review.")
+
+    # --- 1. VERIFY ELECTRONIC SIGNATURE ---
+    signer = (payload.username or "").strip().lower()
+    if signer != current_user['username']:
+        log_audit_event(
+            event_category="AUTH",
+            event_action="GMP_SIGNATURE_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=ip_address,
+            device_info=device_info,
+            details=json.dumps({"reason": "Attempted to sign for another user", "target_user": signer, "context": "SOP metadata review"})
+        )
+        raise HTTPException(status_code=403, detail="Can only sign for yourself")
+
+    signer_record = get_user(signer)
+    if not signer_record or not verify_password(payload.password, signer_record[1]):
+        log_audit_event(
+            event_category="AUTH",
+            event_action="GMP_SIGNATURE_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=ip_address,
+            device_info=device_info,
+            details=json.dumps({"reason": "Invalid password", "context": "SOP metadata review"})
+        )
+        # 400 (not 401) so the frontend does not treat a wrong password as an expired session
+        raise HTTPException(status_code=400, detail="Invalid signature credentials. Please try again.")
+
+    # --- 2. APPLY METADATA ---
     from src.auth.database import get_all_documents, update_document_metadata
-    
+
     # Get current docs to check what actually changed
     all_docs = get_all_documents()
     docs_map = {doc[0]: doc for doc in all_docs}
-    
+
+    # --- 2a. ONE ACTIVE VERSION PER DOCUMENT — already-Active documents ---
+    # Changing the verified document number of a document that is ALREADY Active must
+    # not turn it into a second Active version of another document. Checked before ANY
+    # change is applied. (PendingReview documents are handled by the approval in step 3,
+    # where the newest approved version wins and older ones are superseded.)
+    active_keys = {d[0]: _doc_number_key(d[2]) for d in all_docs if d[5] == "Active"}
+    renumbered_active = []
+    checked_ids = set()
+    for item in payload.updates:
+        d = docs_map.get(item.sop_id)
+        if not d or d[5] != "Active" or item.sop_id in checked_ids:
+            continue
+        checked_ids.add(item.sop_id)
+        new_key = _doc_number_key(item.doc_number)
+        active_keys[item.sop_id] = new_key
+        if new_key and new_key != _doc_number_key(d[2]):
+            renumbered_active.append(item)
+    for item in renumbered_active:
+        key = _doc_number_key(item.doc_number)
+        clash = [sid for sid, k in active_keys.items() if k == key and sid != item.sop_id]
+        if clash:
+            other = docs_map.get(clash[0])
+            other_desc = f"{other[1]} (version {other[4]})" if other else clash[0]
+            raise HTTPException(409, f"Document number '{item.doc_number}' is already used by the active document {other_desc}. Only one version of a document can be active — please correct the document number.")
+
     changed_count = 0
+    reviewed_docs = []
+    to_approve = []            # documents in 'PendingReview' -> approved in step 3
+    vector_sync_failed = []
+    processed_ids = set()
     for item in payload.updates:
         doc = docs_map.get(item.sop_id)
-        if not doc:
+        if not doc or item.sop_id in processed_ids:
             continue
-            
+        processed_ids.add(item.sop_id)
+
         old_doc_num = doc[2]
         old_title = doc[3]
         old_version = doc[4]
         status = doc[5]
-        
+
+        reviewed_docs.append({
+            "sop_id": item.sop_id,
+            "original_filename": doc[1],
+            "doc_number": item.doc_number,
+            "title": item.title,
+            "version": item.version,
+            "status_before": status
+        })
+
+        if status == "PendingReview":
+            to_approve.append((item, doc))
+
         # Check if anything changed
-        if (old_doc_num == item.doc_number and 
-            old_title == item.title and 
+        if (old_doc_num == item.doc_number and
+            old_title == item.title and
             old_version == item.version):
             continue
-            
-        # Update SQLite
+
+        # Update SQLite (status unchanged here; approval happens in step 3)
         update_document_metadata(item.sop_id, item.doc_number, item.title, item.version, status)
-        
-        # Update Qdrant
-        if hasattr(engine, "index") and engine.index:
-            try:
-                engine.index.vector_store.update_sop_metadata(
-                    item.sop_id, item.doc_number, item.title, item.version
-                )
-            except Exception as e:
-                print(f"Warning: Failed to update Qdrant metadata: {e}")
-        
+
+        # Update Qdrant payloads. For documents being approved, the metadata is written
+        # together with their new status in step 3; for the others it is synced here
+        # (best-effort; chat citations also re-sync metadata from SQLite at query time).
+        if status != "PendingReview":
+            if not _qdrant_set_sop_payload(item.sop_id, {
+                "document_number": item.doc_number,
+                "sop_title": item.title,
+                "version_number": item.version
+            }):
+                vector_sync_failed.append(item.sop_id)
+
         changed_count += 1
-        
+
         # Log Audit Event
         log_audit_event(
             event_category="SOP",
             event_action="SOP_METADATA_UPDATED",
             user_id=current_user['username'],
             user_role=current_user['role'],
-            ip_address=request.client.host if request.client else None,
-            device_info=request.headers.get("User-Agent"),
+            ip_address=ip_address,
+            device_info=device_info,
+            justification=justification,
             details=json.dumps({
                 "sop_id": item.sop_id,
                 "old": {"doc_num": old_doc_num, "title": old_title, "version": old_version},
                 "new": {"doc_num": item.doc_number, "title": item.title, "version": item.version}
             })
         )
-        
-    return {"status": "success", "updated_count": changed_count}
+
+    # --- 3. APPROVAL GATE: PendingReview -> Active (or Inactive if a newer approved version exists) ---
+    # ONE ACTIVE VERSION PER DOCUMENT is guaranteed by the order of operations:
+    #   (a) the previously approved Active version(s) are deactivated FIRST,
+    #   (b) only then is the approved document activated,
+    #   (c) if (a) or (b) fails, the deactivated versions are restored and the approved
+    #       document stays 'PendingReview' — so two versions are never Active together.
+    approvals = []
+    activation_failed = []
+    rollback_failed = []
+    for item, doc in to_approve:
+        final_status, superseded = _plan_approval(item.sop_id, item.doc_number, item.version)
+
+        # (a) Deactivate the superseded version(s) first (vector store, then registry)
+        deactivated = []
+        sibling_failed = False
+        for sib in superseded:
+            if _qdrant_set_sop_payload(sib[0], {"status": "Inactive"}):
+                change_document_status(sib[0], "Inactive")
+                deactivated.append(sib)
+            else:
+                sibling_failed = True
+                break
+
+        # (b) Vector store first: a document is only recorded as Active once its chunks
+        #     are actually retrievable. If this fails, it stays 'PendingReview'.
+        activated = (not sibling_failed) and _qdrant_set_sop_payload(item.sop_id, {
+            "status": final_status,
+            "document_number": item.doc_number,
+            "sop_title": item.title,
+            "version_number": item.version
+        })
+
+        if not activated:
+            # (c) Restore the previously approved version(s) so the SOP stays available
+            for sib in deactivated:
+                if _qdrant_set_sop_payload(sib[0], {"status": "Active"}):
+                    change_document_status(sib[0], "Active")
+                else:
+                    # Stays Inactive in BOTH stores (consistent; never two Active versions).
+                    rollback_failed.append(sib[0])
+                    log_audit_event(
+                        event_category="SOP",
+                        event_action="AUTO_VERSION_DEACTIVATION",
+                        user_id=current_user['username'],
+                        user_role=current_user['role'],
+                        ip_address=ip_address,
+                        device_info=device_info,
+                        previous_value="Active",
+                        new_value="Inactive",
+                        justification="Approval of a newer version could not be completed and the previous version could not be restored (vector database unavailable).",
+                        details=json.dumps({
+                            "sop_id": sib[0],
+                            "original_filename": sib[1],
+                            "version": sib[4],
+                            "pending_sop_id": item.sop_id,
+                            "action_required": "Re-activate this version or sign the pending approval again once the system is available."
+                        })
+                    )
+            activation_failed.append(item.sop_id)
+            continue
+
+        change_document_status(item.sop_id, final_status)
+
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_APPROVED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=ip_address,
+            device_info=device_info,
+            previous_value="PendingReview",
+            new_value=final_status,
+            justification=justification,
+            details=json.dumps({
+                "sop_id": item.sop_id,
+                "original_filename": doc[1],
+                "doc_number": item.doc_number,
+                "title": item.title,
+                "version": item.version,
+                "approval": "Metadata verified and approved with electronic signature",
+                "note": "Inactive because a newer approved version exists" if final_status == "Inactive" else "Available for AI retrieval"
+            })
+        )
+
+        # Record the versions that this approval superseded (already deactivated in (a))
+        superseded_ids = []
+        for sib in deactivated:
+            superseded_ids.append(sib[0])
+            log_audit_event(
+                event_category="SOP",
+                event_action="AUTO_VERSION_DEACTIVATION",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=ip_address,
+                device_info=device_info,
+                previous_value="Active",
+                new_value="Inactive",
+                justification=f"Superseded by approved version {item.version} of {item.doc_number}.",
+                details=json.dumps({
+                    "superseded_sop_id": sib[0],
+                    "superseded_filename": sib[1],
+                    "superseded_version": sib[4],
+                    "approved_sop_id": item.sop_id,
+                    "approved_version": item.version,
+                    "doc_number": item.doc_number,
+                    "rule": "Only one version of a document can be active"
+                })
+            )
+
+        approvals.append({"sop_id": item.sop_id, "status_after": final_status, "superseded": superseded_ids})
+
+    # --- 4. SIGNED APPROVAL RECORD (always written, even if nothing changed) ---
+    finalize_details = {
+        "signature": "Electronic signature verified (username + password)",
+        "signed_by": current_user['username'],
+        "documents_reviewed": len(reviewed_docs),
+        "documents_changed": changed_count,
+        "documents_approved": len(approvals),
+        "documents": reviewed_docs,
+        "approvals": approvals
+    }
+    if activation_failed:
+        finalize_details["activation_failed"] = activation_failed
+    if rollback_failed:
+        finalize_details["rollback_failed"] = rollback_failed
+    if vector_sync_failed:
+        finalize_details["vector_sync_failed"] = vector_sync_failed
+
+    log_audit_event(
+        event_category="SOP",
+        event_action="SOP_METADATA_FINALIZED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=ip_address,
+        device_info=device_info,
+        justification=justification,
+        details=json.dumps(finalize_details)
+    )
+
+    # --- 5. CLEAR THE PENDING REVIEW BATCH ---
+    # Only when this signed request covered every (still existing) document of the
+    # last ingestion batch, so a stale window can never clear a newer review, and a
+    # running ingestion is never overwritten. Documents that could not be activated
+    # stay 'PendingReview' and keep the window open on their own.
+    status_data = _read_ingest_status()
+    if status_data.get("state") == "completed":
+        submitted_ids = {item.sop_id for item in payload.updates}
+        existing_ids = {d[0] for d in get_all_documents()}
+        if (_pending_metadata_review_ids(status_data) & existing_ids).issubset(submitted_ids):
+            try:
+                with open(STATUS_FILE, "w") as f:
+                    json.dump({"state": "idle", "progress": 0, "message": "Ready"}, f)
+            except Exception as e:
+                print(f"Failed to clear ingest status after metadata finalization: {e}")
+                raise HTTPException(500, "Metadata was saved and signed, but the review status could not be cleared. Please sign again.")
+
+    if activation_failed:
+        # Nothing was lost: these documents simply remain in PendingReview (not retrievable).
+        msg = (f"Metadata was signed, but {len(activation_failed)} document(s) could not be activated because the "
+               f"vector database is unavailable. They remain in Pending Review — please sign again once the system is available.")
+        if rollback_failed:
+            msg += f" Warning: {len(rollback_failed)} previously active version(s) could not be restored and are now Inactive (see the audit trail)."
+        else:
+            msg += " The previously approved versions remain active."
+        raise HTTPException(503, msg)
+
+    return {
+        "status": "success",
+        "updated_count": changed_count,
+        "reviewed_count": len(reviewed_docs),
+        "approved_count": len(approvals)
+    }
 
 @app.post("/sops/upload")
 async def upload_sop(request: Request, files: List[UploadFile] = File(...), current_user: dict = Depends(get_current_user)):
@@ -1127,7 +1591,12 @@ async def trigger_ingest(
 ):
     if "sop:ingest" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
-    
+
+    # 0. A new ingestion would overwrite the pending metadata review, so the
+    #    previous ingestion's metadata must be approved (e-signed) first.
+    if _pending_review_documents(_read_ingest_status()):
+        raise HTTPException(409, "Metadata review pending: the metadata from the last ingestion must be approved with an electronic signature before a new ingestion can start.")
+
     # 1. Reset Status File Immediately
     with open(STATUS_FILE, "w") as f:
         json.dump({"state": "running", "message": "Starting...", "progress": 0}, f)
@@ -1153,17 +1622,31 @@ async def trigger_ingest(
 @app.get("/sops/ingest/status")
 async def get_ingest_status(current_user: dict = Depends(get_current_user)):
     if not os.path.exists(STATUS_FILE):
-        return {"state": "idle", "progress": 0, "message": "Ready"}
-    try:
-        with open(STATUS_FILE, "r") as f:
-            return json.load(f)
-    except:
-        return {"state": "error", "progress": 0, "message": "Failed to read status"}
+        data = {"state": "idle", "progress": 0, "message": "Ready"}
+    else:
+        try:
+            with open(STATUS_FILE, "r") as f:
+                data = json.load(f)
+        except:
+            data = {"state": "error", "progress": 0, "message": "Failed to read status"}
+
+    # Documents awaiting the e-signed metadata approval (the UI opens the mandatory
+    # approval window when this list is not empty). Not computed while ingesting.
+    if isinstance(data, dict) and data.get("state") != "running":
+        try:
+            data["pending_review"] = _pending_review_documents(data)
+        except Exception as e:
+            print(f"Failed to compute pending metadata reviews: {e}")
+    return data
 
 @app.post("/sops/ingest/acknowledge")
 async def acknowledge_ingest_status(current_user: dict = Depends(get_current_user)):
     if "sop:ingest" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
+    # A pending metadata review cannot be dismissed here — it can only be cleared
+    # by accepting the metadata with an electronic signature (PUT /sops/metadata).
+    if _pending_review_documents(_read_ingest_status()):
+        raise HTTPException(409, "Metadata review pending: the extracted metadata must be approved with an electronic signature.")
     with open(STATUS_FILE, "w") as f:
         json.dump({"state": "idle", "progress": 0, "message": "Ready"}, f)
     return {"status": "acknowledged"}

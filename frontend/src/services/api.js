@@ -196,8 +196,19 @@ export const importSnapshot = async (file, justification, onProgress) => {
   return res.data;
 };
 
-export const updateSopsMetadata = async (updates) => {
-    const response = await api.put('/sops/metadata', { updates });
+/**
+ * Accepts (finalizes) the post-ingestion metadata review.
+ * Always requires the reviewer's electronic signature, which the backend verifies.
+ * @param {Array}  updates   - [{ sop_id, doc_number, title, version }]
+ * @param {Object} signature - { username, password, justification }
+ */
+export const updateSopsMetadata = async (updates, signature) => {
+    const response = await api.put('/sops/metadata', {
+        updates,
+        username: signature.username,
+        password: signature.password,
+        justification: signature.justification
+    });
     return response.data;
 };
 

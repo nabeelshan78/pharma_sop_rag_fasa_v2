@@ -49,8 +49,10 @@ const GmpSignatureModal = ({
         setIsVerifying(true);
         try {
             await verifyGmpSignature(username, password);
-            // Signature verified successfully -> pass justification up
-            onConfirm(justification);
+            // Signature verified successfully -> pass justification up.
+            // The credentials are also passed (2nd argument) for actions whose backend
+            // endpoint re-verifies the signature itself; other callers simply ignore it.
+            onConfirm(justification, { username, password });
         } catch (err) {
             const errorMsg = err.response?.data?.detail || "Invalid credentials. Signature rejected.";
             toast.error(errorMsg);
