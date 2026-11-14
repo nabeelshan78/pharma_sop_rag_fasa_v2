@@ -1,0 +1,18 @@
+# ── FASA Frontend Secure Dockerfile ──
+# This Dockerfile expects the frontend to already be built (dist/)
+# It is used by the build_secure_delivery.py packaging script.
+
+FROM nginx:alpine
+
+# Remove the default Nginx site configuration
+RUN rm /etc/nginx/conf.d/default.conf
+
+# Install our custom Nginx config (reverse proxy for /api → backend)
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+# Copy the pre-built production output directly into Nginx
+COPY dist /usr/share/nginx/html
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

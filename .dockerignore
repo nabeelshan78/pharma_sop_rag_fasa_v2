@@ -1,0 +1,53 @@
+# ── FASA Docker Build Context Exclusions ──
+# Keeps the build context small and image builds fast.
+
+# Runtime environments (rebuilt inside containers)
+**/node_modules
+**/venv
+**/__pycache__
+**/.pytest_cache
+
+# Data (mounted as volumes, never baked into images)
+data/
+
+# Development & testing files
+tests/
+backend/OCR/
+*.pdf
+*.docx
+*.zip
+*.tar.gz
+
+# IDE & VCS
+.git
+.gitignore
+.vscode
+.idea
+.wslconfig
+
+# Documentation & utility scripts
+README.md
+DEPLOYMENT_GUIDE.md
+QUICK_START.md
+
+full_codebase.txt
+check_db.py
+dump_code.py
+time_travel.py
+update_db.py
+update_model.py
+zip_project.py
+test_metadata_extraction_time.py
+test_sop.pdf
+fasa_delivery.zip
+fasa_delivery_deployed.zip
+
+# Environment files (secrets injected via docker-compose)
+backend/.env
+.env
+
+# Frontend build outputs (if you ever build locally, you don't want to copy these into the image)
+**/dist
+**/build
+# Deployment & Startup Scripts (Containers don't need Windows batch files)
+*.bat

@@ -1,0 +1,338 @@
+import os
+import json
+import time
+from src.ingestion import IngestionPipeline
+from src.indexing import IndexingPipeline
+from src.config import CFG
+
+from src.auth.database import get_all_documents, get_document_by_sop_id, get_documents_by_doc_number, update_document_metadata, change_document_status
+
+# Paths
+STATUS_FILE = os.path.join(CFG.DATA_DIR, "ingest_status.json")
+
+def update_ui_status(progress: int, message: str):
+    """
+    Writes to the shared JSON file so the React Frontend sees the progress.
+    """
+    try:
+        with open(STATUS_FILE, "w") as f:
+            json.dump({
+                "state": "running", 
+                "message": message, 
+                "progress": progress
+            }, f)
+    except Exception as e:
+        print(f"⚠️ Status update failed: {e}")
+
+def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_instance=None, audit_context=None):
+    """
+    The Main Worker Function.
+    Args:
+        incremental (bool): If True, skips files present in history.
+        incremental (False): Wipes DB and starts fresh.
+    """
+    print(f">>> Starting Pipeline. Incremental={incremental}")
+    update_ui_status(5, "Initializing Pipelines...")
+
+    # 1. Initialize Pipelines
+    try:
+        ingest_pipe = IngestionPipeline()
+        
+        # 👇 PASS THE ENGINE HERE
+        index_pipe = IndexingPipeline(rag_engine=rag_engine_instance) 
+        
+    except Exception as e:
+        print(f"❌ Pipeline Init Failed: {e}")
+        raise e
+
+    # 2. DISASTER RECOVERY (Full Wipe Logic)
+    if not incremental:
+        print("⚠️ TRIGGERING FULL SYSTEM WIPE")
+        update_ui_status(10, "Wiping Database...")
+        
+        try:
+            # Wipe Qdrant Collection
+            client = index_pipe.db_manager.client
+            client.delete_collection(CFG.COLLECTION_NAME)
+            print("   ✅ Vector Collection Deleted")
+            
+            # Re-create it immediately so it's ready for use
+            index_pipe.db_manager.ensure_collection_exists()
+            print("   ✅ Vector Collection Re-created")
+
+            # Wipe Status (Safety reset)
+            time.sleep(1) # Give DB a moment to breathe
+            
+            # Reset all DB documents to Pending
+            docs = get_all_documents()
+            for doc in docs:
+                change_document_status(doc[0], "Pending")
+            
+        except Exception as e:
+            print(f"❌ Wipe Failed: {e}")
+            raise e
+
+    # 3. Scan Directory & Determine Files to Process
+    if not os.path.exists(data_dir):
+        print(f"❌ Data directory missing: {data_dir}")
+        return
+
+    docs = get_all_documents()
+    files_to_process = []
+    
+    if incremental:
+        for doc in docs:
+            # doc is: sop_id, original_filename, doc_number, title, version, status, ingested_at, file_hash
+            if doc[5] == "Pending":
+                files_to_process.append(f"{doc[0]}.pdf")
+    else:
+        for doc in docs:
+            files_to_process.append(f"{doc[0]}.pdf")
+
+    total_files = len(files_to_process)
+    
+    if total_files == 0:
+        print("✅ System is up to date.")
+        update_ui_status(100, "System Up to Date")
+        return
+
+    print(f">>> Found {total_files} files to process.")
+    update_ui_status(15, f"Starting ingestion of {total_files} files...")
+
+    # 5. Processing Loop
+    for i, filename in enumerate(files_to_process):
+        current_step = i + 1
+        
+        # Calculate the starting percentage for this specific file (starts from 20%)
+        base_percent = 20 + int((i / total_files) * 70)
+        
+        # Calculate how much total progress this single file represents
+        file_weight = int(70 / total_files)
+        
+        file_path = os.path.join(data_dir, filename)
+        sop_id = filename.replace(".pdf", "")
+        
+        doc_info = get_document_by_sop_id(sop_id)
+        if not doc_info:
+            print(f"   ⚠️ Skipping {filename}: not in database.")
+            continue
+            
+        original_filename = doc_info[1]
+        
+        try:
+            # A. Ingest (Parse PDF -> Nodes) - ~10% of the file's workload
+            update_ui_status(base_percent + int(file_weight * 0.1), f"Parsing text ({current_step}/{total_files}): {original_filename}")
+            nodes = ingest_pipe.run(file_path)
+            
+            if nodes:
+                # Extract Top-Level Metadata
+                extracted_doc_num = nodes[0].metadata.get("document_number", "Unknown Doc")
+                extracted_version = nodes[0].metadata.get("version_number", "v1.0")
+                extracted_title = nodes[0].metadata.get("sop_title", "Unknown Title")
+
+                # --- FIX 2: TITLE FALLBACK OVERRIDE ---
+                # If the title fell back to the 10-digit ID (because it's just numbers), or is unknown, 
+                # force it to use the human-readable original filename instead.
+                if not extracted_title or extracted_title.isdigit() or extracted_title == "Unknown Title":
+                    extracted_title = original_filename.replace(".pdf", "").replace("_", " ")
+
+                # --- FIX 1: VERSION COLLISION OVERRIDE ---
+                # Only run collision logic if we actually know what the document is.
+                if extracted_doc_num != "Unknown Doc":
+                    siblings = get_documents_by_doc_number(extracted_doc_num)
+                    exact_match = any(sib[1] == extracted_version and sib[0] != sop_id for sib in siblings)
+                    
+                    if exact_match:
+                        print(f"   ⚠️ Duplicate version {extracted_version} for {extracted_doc_num}. Rejecting.")
+                        update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "Rejected")
+                        continue
+                
+                # Inject mapped metadata
+                for node in nodes:
+                    node.metadata["sop_id"] = sop_id
+                    node.metadata["original_filename"] = original_filename
+                    node.metadata["file_name"] = filename
+                    node.metadata["sop_title"] = extracted_title # Ensure the overridden title goes to Qdrant
+                # # Extract Top-Level Metadata
+                # extracted_doc_num = nodes[0].metadata.get("document_number", "Unknown Doc")
+                # extracted_version = nodes[0].metadata.get("version_number", "v1.0")
+                # extracted_title = nodes[0].metadata.get("sop_title", "Unknown Title")
+                
+                # # Check Version Collision
+                # siblings = get_documents_by_doc_number(extracted_doc_num)
+                # exact_match = any(sib[1] == extracted_version and sib[0] != sop_id for sib in siblings)
+                
+                # if exact_match:
+                #     print(f"   ⚠️ Duplicate version {extracted_version} for {extracted_doc_num}. Rejecting.")
+                #     update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "Rejected")
+                #     continue
+                
+                # # Inject mapped metadata
+                # for node in nodes:
+                #     node.metadata["sop_id"] = sop_id
+                #     node.metadata["original_filename"] = original_filename
+                #     node.metadata["file_name"] = filename
+
+                # =================================================================
+                # NEW FEATURE: SAVE NODES TO TXT FILE
+                # =================================================================
+                from src.auth.database import get_config as _get_config
+                _debug_save = (_get_config('debug_save_chunks') or 'true').lower() == 'true'
+                if _debug_save:
+                    # Route GP pipeline output to separate subdirectory
+                    is_gp_pipeline = any(
+                        n.metadata.get("section_id", "").startswith("gp-")
+                        for n in nodes
+                    )
+                    if is_gp_pipeline:
+                        export_dir = os.path.join(CFG.INGESTION_DEBUG_DIR, "gp")
+                    else:
+                        export_dir = CFG.INGESTION_DEBUG_DIR
+                    os.makedirs(export_dir, exist_ok=True)
+                    txt_path = os.path.join(export_dir, f"{sop_id}.txt")
+                    
+                    with open(txt_path, "w", encoding="utf-8") as txt_file:
+                        metadata_keys = ['chunk_id', 'chunk_type', 'section_id', 'section_title', 'level', 'pages', 'file_name', 'original_filename', 'sop_id', 'sop_title', 'document_number', 'version_number']
+                        
+                        current_section_id = None
+                        pending_parent_context = ""
+                        
+                        # Helper function to write the parent context once per group
+                        def flush_parent_context():
+                            if pending_parent_context:
+                                txt_file.write("\n" + "▼"*80 + "\n")
+                                txt_file.write(f"   [SHARED PARENT CONTEXT FOR SECTION: {current_section_id}]\n")
+                                txt_file.write("▲"*80 + "\n")
+                                txt_file.write(pending_parent_context.strip() + "\n")
+                                txt_file.write("="*80 + "\n\n")
+
+                        for n_idx, node in enumerate(nodes):
+                            meta = node.metadata
+                            section_id = meta.get("section_id", "Unknown")
+                            chunk_type = meta.get("chunk_type", "standard")
+                            
+                            # If we moved to a new section, flush the previous parent context
+                            if section_id != current_section_id:
+                                flush_parent_context()
+                                current_section_id = section_id
+                                # Only queue parent context if the new items are children
+                                pending_parent_context = meta.get("parent_context", "") if chunk_type == "child" else ""
+
+                            # --- CHUNK HEADER ---
+                            txt_file.write(f"\n{'='*80}\n")
+                            txt_file.write(f"--- CHUNK {n_idx + 1} | TYPE: {chunk_type.upper()} ---\n")
+                            txt_file.write(f"{'='*80}\n")
+                            
+                            # --- METADATA ASCII TABLE ---
+                            txt_file.write(f"+{'-'*17}+{'-'*60}+\n")
+                            txt_file.write(f"| {'METADATA KEY':<15} | {'VALUE'} \n")
+                            txt_file.write(f"+{'-'*17}+{'-'*60}+\n")
+                            
+                            for key in metadata_keys:
+                                # Remove newlines from metadata values to prevent breaking the table
+                                val = str(meta.get(key, 'N/A')).replace('\n', ' ')
+                                txt_file.write(f"| {key:<15} | {val}\n")
+                                
+                            txt_file.write(f"+{'-'*17}+{'-'*60}+\n\n")
+                            
+                            # --- MAIN TEXT ---
+                            txt_file.write("--- MAIN TEXT ---\n")
+                            txt_file.write(node.text.strip() + "\n\n")
+                            
+                        # End of loop: flush the final parent context if one was pending at the end of the file
+                        flush_parent_context()
+
+                    print(f"   💾 Saved {len(nodes)} formatted nodes to: {txt_path}")
+                # =================================================================
+
+                # B. Index (Embed Nodes -> Qdrant) - ~30% into the file's workload before the heavy lifting starts
+                update_ui_status(base_percent + int(file_weight * 0.3), f"Embedding {len(nodes)} chunks ({current_step}/{total_files}): {original_filename}")
+                result_index = index_pipe.run(nodes)
+                
+                if result_index:
+                    # Invalidate Older Versions & Set Current to Active
+                    import re
+                    # Simple heuristic version float extraction
+                    def parse_ver(v_str):
+                        m = re.search(r'([\d.]+)', str(v_str))
+                        if m:
+                            try:
+                                return float(m.group(1))
+                            except ValueError:
+                                return 0.0
+                        return 0.0
+                        
+                    current_v = parse_ver(extracted_version)
+                    
+                    from qdrant_client import models as rest_models
+                    qclient = index_pipe.db_manager.client if index_pipe.db_manager else None
+                    
+                    is_incoming_outdated = False
+                    
+                    for sib_id, sib_ver in siblings:
+                        if sib_id == sop_id: continue
+                        sib_v = parse_ver(sib_ver)
+                        if sib_v <= current_v:
+                            change_document_status(sib_id, "Inactive")
+                            if qclient:
+                                scroll_filter = rest_models.Filter(
+                                    must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=sib_id))]
+                                )
+                                qclient.set_payload(
+                                    collection_name=CFG.COLLECTION_NAME, 
+                                    payload={"status": "Inactive"}, 
+                                    points=scroll_filter
+                                )
+                        elif sib_v > current_v:
+                            # A newer sibling already exists!
+                            is_incoming_outdated = True
+                    
+                    # Mark current as Active OR Inactive depending on if we found a newer sibling
+                    final_status = "Inactive" if is_incoming_outdated else "Active"
+                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, final_status)
+                    
+                    # Also update Qdrant payload if it's inactive
+                    if is_incoming_outdated and qclient:
+                        scroll_filter = rest_models.Filter(
+                            must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=sop_id))]
+                        )
+                        qclient.set_payload(
+                            collection_name=CFG.COLLECTION_NAME, 
+                            payload={"status": "Inactive"}, 
+                            points=scroll_filter
+                        )
+                    
+                    if audit_context:
+                        from src.audit.logger import log_audit_event
+                        log_audit_event(
+                            event_category="INGESTION",
+                            event_action="SOP_INDEXED",
+                            user_id=audit_context.get("user_id"),
+                            user_role=audit_context.get("user_role"),
+                            ip_address=audit_context.get("ip_address"),
+                            device_info=audit_context.get("device_info"),
+                            details={
+                                "doc_number": extracted_doc_num, 
+                                "title": extracted_title, 
+                                "version_parsed": extracted_version,
+                                "sop_id": sop_id
+                            }
+                        )
+                    
+                    update_ui_status(base_percent + file_weight, f"Saved ({current_step}/{total_files}): {original_filename}")
+                    print(f"   ✅ Indexed: {filename} ({original_filename})")
+                else:
+                    print(f"   ⚠️ Indexing returned None for {filename}")
+            else:
+                print(f"   ⚠️ No content extracted from {filename}")
+
+        except Exception as e:
+            print(f"   ❌ Failed to process {filename}: {e}")
+            import traceback
+            traceback.print_exc()
+            change_document_status(sop_id, "Failed")
+            continue
+
+    # 6. Finalize
+    print(">>> Ingestion Complete.")
+    update_ui_status(100, "Ingestion Complete")

@@ -1,0 +1,77 @@
+
+services:
+  # ── 1. Vector Database ──
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: fasa_qdrant
+    ports:
+      - "${FASA_QDRANT_PORT:-6333}:6333"
+    environment:
+      - QDRANT__SERVICE__ENABLE_TLS=false
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+    networks:
+      - fasa_net
+    # healthcheck:
+    #   test: ["CMD-SHELL", "curl -sf http://localhost:6333/ || exit 1"]
+    #   interval: 10s
+    #   timeout: 10s
+    #   retries: 30
+    #   start_period: 60s
+
+  # ── 2. Python Backend (FastAPI + Uvicorn) ──
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: fasa_backend
+    volumes:
+      # Mount data at /workspace/data to match config.py's dirname-based path resolution
+      - ./data:/workspace/data
+      # Persist HuggingFace/PyTorch model cache so the reranker only downloads once
+      - model_cache:/root/.cache
+    environment:
+      - QDRANT_URL=http://qdrant:6333
+      - OLLAMA_URL=http://host.docker.internal:11434
+      # - OLLAMA_URL=https://fifty-bobcats-love.loca.lt
+      - JWT_SECRET=${JWT_SECRET:-supersecret}
+    depends_on:
+      qdrant:
+        condition: service_started
+        # condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks:
+      - fasa_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+  # ── 3. React Frontend (Nginx Reverse Proxy) ──
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: fasa_frontend
+    ports:
+      - "${FASA_FRONTEND_PORT:-3000}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - fasa_net
+
+# ── Persistent Storage ──
+volumes:
+  qdrant_data:
+  model_cache:
+
+# ── Internal Network ──
+networks:
+  fasa_net:
+    driver: bridge

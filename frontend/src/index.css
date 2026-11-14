@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-slate-50 text-slate-900;
+  }
+}
+
+/* Custom Enterprise Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Custom utility for hiding scrollbar visually but allowing scroll */
+.scrollbar-hide::-webkit-scrollbar {
+    display: none;
+}
+.scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+/* Custom scrollbar for heavily rounded inputs to prevent edge clipping */
+.input-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+.input-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+  /* This margin keeps the scrollbar away from the rounded corners! */
+  margin-top: 14px; 
+  margin-bottom: 14px;
+}
+/* The actual draggable scrollbar */
+.input-scrollbar::-webkit-scrollbar-thumb {
+  background-color: #3642af; /* A nice solid Indigo/Blue */
+  border-radius: 10px;
+}
+
+/* The scrollbar when you hover over it */
+.input-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: #1d1697; /* A darker, deeper Blue */
+}

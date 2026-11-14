@@ -1,0 +1,38 @@
+# ── FASA Backend Secure Dockerfile ──
+# This Dockerfile expects the obfuscated code to be in backend_secure/
+# It is used by the build_secure_delivery.py packaging script.
+
+FROM python:3.11-slim
+
+# ── 1. System Dependencies ──
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    curl \
+    pkg-config \
+    libcairo2-dev \
+    tesseract-ocr \
+    tesseract-ocr-deu \
+    tesseract-ocr-ita \
+    tesseract-ocr-por \
+    tesseract-ocr-spa \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/backend
+
+# ── 2. Python Dependencies ──
+RUN pip install --default-timeout=1000 --no-cache-dir torch --extra-index-url https://download.pytorch.org/whl/cpu
+
+COPY requirements.txt ./requirements.txt
+RUN pip install --default-timeout=1000 --no-cache-dir -r requirements.txt
+
+# ── 3. Application Code ──
+# Copy everything in the current secure folder (obfuscated code, runtime library)
+COPY . ./
+
+# ── 4. Runtime Configuration ──
+EXPOSE 8000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

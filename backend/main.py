@@ -1,0 +1,1881 @@
+# backend/main.py
+import os
+import sys
+import threading
+import warnings
+
+# =======================================================================
+# THE NUCLEAR OPTION: SILENCE ALL AI LIBRARY NOISE & BARS
+# MUST BE THE ABSOLUTE FIRST LINES OF CODE EXECUTED
+# =======================================================================
+
+# 1. OS-Level Silencers
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ["HF_HUB_DISABLE_EXPERIMENTAL_WARNING"] = "1"
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["TRANSFORMERS_NO_ADVISORY_WARNINGS"] = "1"
+os.environ["HF_HUB_VERBOSITY"] = "error"  # <-- Kills the unauthenticated warning
+os.environ["TQDM_DISABLE"] = "1"          # <-- Kills the "Loading weights" progress bars
+
+# 2. Python Warnings Silencer (Catches the unauthenticated string specifically)
+warnings.filterwarnings("ignore", message=".*unauthenticated requests.*")
+warnings.filterwarnings("ignore")
+
+# =======================================================================
+# THE NUCLEAR OPTION: SILENCE ROGUE HUGGING FACE THREAD CRASHES
+# =======================================================================
+# Hugging Face spawns a background thread called 'Thread-auto_conversion' 
+# that crashes and bypasses standard logging. This intercepts and kills it.
+def quiet_thread_excepthook(args):
+    if args.thread and args.thread.name == "Thread-auto_conversion":
+        return  # Silently discard the error
+    # For all other legitimate thread crashes, print normally
+    sys.__excepthook__(args.exc_type, args.exc_value, args.exc_traceback)
+
+threading.excepthook = quiet_thread_excepthook
+
+import transformers
+import logging
+transformers.logging.set_verbosity_error()
+logging.getLogger("fastembed").setLevel(logging.ERROR)
+# =======================================================================
+
+import warnings
+warnings.filterwarnings("ignore")
+# =======================================================================
+
+
+import shutil
+import json
+from typing import List, Optional
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from datetime import timedelta
+from fastapi import Request, Response
+from jose import jwt, JWTError
+from datetime import datetime, timedelta
+import hmac
+import hashlib
+import time
+
+HEARTBEAT_SECRET = b"fasa-secure-hardware-lock-7f8a9b2c1d3e4f5a"
+GLOBAL_STATE = {"last_heartbeat_time": time.time()}
+
+from src.config import CFG
+
+from src.auth.database import init_db, get_user, create_user, delete_user, get_all_users, get_config, update_config, add_pending_document, get_document_by_hash, get_all_documents, get_document_by_sop_id, change_document_status
+from src.auth.security import verify_password, create_access_token, get_current_user, Token, verify_token_manually
+from src.rag import FASAEngine
+from src.ingestion.manager import delete_sop_workflow
+from src.ingestion.pipeline import run_ingestion_pipeline
+from src.config import CFG
+from src.ingestion.task_runner import ingestion_worker_wrapper, STATUS_FILE
+from src.audit.logger import log_audit_event
+from fastapi.responses import StreamingResponse
+from src.disaster_recovery import (
+    export_snapshot,
+    import_snapshot,
+    require_system_online,
+    system_lock_state,
+)
+import io
+from src.utils.fast_track import check_fast_track
+import csv
+import hashlib
+from reportlab.lib.pagesizes import letter, landscape
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet
+
+APP_NAME = CFG.APP_NAME
+
+app = FastAPI(title=APP_NAME, version="2.0")
+
+class HeartbeatPayload(BaseModel):
+    payload: str
+    signature: str
+
+@app.post("/heartbeat")
+async def receive_heartbeat(data: HeartbeatPayload):
+    expected_signature = hmac.new(HEARTBEAT_SECRET, data.payload.encode('utf-8'), hashlib.sha256).hexdigest()
+    if hmac.compare_digest(expected_signature, data.signature):
+        GLOBAL_STATE["last_heartbeat_time"] = time.time()
+        return {"status": "ok"}
+    raise HTTPException(status_code=403, detail="Invalid heartbeat signature")
+
+@app.middleware("http")
+async def sliding_session_middleware(request: Request, call_next):
+    # [HARDWARE LOCK CHECK] - Only enforced if running the Secure Delivery package
+    if os.environ.get("FASA_REQUIRE_DRM") == "true":
+        if request.url.path != "/heartbeat":
+            if time.time() - GLOBAL_STATE["last_heartbeat_time"] > 120:
+                return Response(
+                    content=json.dumps({"detail": "ERROR: HARDWARE LICENSE INVALID"}),
+                    status_code=403,
+                    media_type="application/json"
+                )
+
+    response = await call_next(request)
+
+    # [FIX START] 1. Ignore Background Polling Endpoints
+    # We do not want automatic status checks to extend the user's session.
+    if request.url.path in ["/sops/ingest/status"]:
+        return response
+    # [FIX END]
+    
+    # 1. Check if the request had a valid Authorization header
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token_str = auth_header.split(" ")[1]
+        
+        try:
+            # 2. Decode token (without verifying expiration yet to read claims)
+            payload = jwt.decode(token_str, CFG.JWT_SECRET, algorithms=[CFG.ALGORITHM], options={"verify_exp": False})
+            exp = payload.get("exp")
+            
+            if exp:
+                # 3. Calculate time remaining
+                now = datetime.utcnow()
+                exp_time = datetime.utcfromtimestamp(exp)
+                time_left = (exp_time - now).total_seconds()
+                
+                # 4. Get configured timeout (default 30 mins -> 1800 seconds)
+                # We fetch this fresh from DB or Config to know the target duration
+                # For speed, we'll use a safe default or read from CFG
+                session_minutes = 30 
+                try:
+                    # Quick DB lookup (optional optimization: cache this)
+                    from src.auth.database import get_config
+                    db_timeout = get_config("session_timeout_minutes")
+                    if db_timeout: session_minutes = int(db_timeout)
+                except:
+                    pass
+                
+                full_duration = session_minutes * 60
+                
+                # 5. THE SLIDING LOGIC: 
+                # If token is valid but has less than 50% life left, issue a new one.
+                # (We don't refresh on *every* call to save performance)
+                if 0 < time_left < (full_duration * 0.90):
+                    print(">>> 🔄 Sliding Session: Issuing fresh token...")
+                    
+                    # Create new expiry
+                    new_expire = timedelta(minutes=session_minutes)
+                    
+                    # Re-issue token using your existing function
+                    from src.auth.security import create_access_token
+                    new_token = create_access_token(
+                        data={"sub": payload.get("sub"), "role": payload.get("role")},
+                        expires_delta=new_expire
+                    )
+                    
+                    # 6. Attach to Response Header
+                    response.headers["X-Renewed-Token"] = new_token
+                    
+        except Exception as e:
+            # If token logic fails, just ignore and let normal auth handle 401s
+            pass
+
+    return response
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], # In production, set to your frontend domain
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Renewed-Token"]
+)
+
+# --- HEALTH CHECK (unauthenticated — used by DR restore polling) ---
+@app.get("/health", tags=["System"])
+async def health_check():
+    """
+    Lightweight liveness probe.
+    Returns 200 when the server is accepting requests.
+    The frontend polls this every 3 s after a restore until the backend
+    is back online, then forces a re-login.
+    """
+    return {"status": "ok", "engine_ready": rag_engine_ref.get("engine") is not None}
+
+# --- GLOBAL STATE ---
+rag_engine = None
+
+# Mutable ref passed into the DR importer so it can invalidate the engine
+rag_engine_ref: dict = {"engine": None}
+
+@app.on_event("startup")
+def startup_event():
+    global rag_engine
+    print(">>> BOOTING FASA BACKEND...")
+    os.makedirs(CFG.DATA_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(CFG.DB_PATH), exist_ok=True) # Guarantees DB folder exists
+    # 1. Init DB
+    init_db()
+    
+    # 2. Crash Recovery: Check for interrupted ingestion
+    status_file = os.path.join(CFG.DATA_DIR, "ingest_status.json")
+    if os.path.exists(status_file):
+        try:
+            import json
+            with open(status_file, "r") as f:
+                status_data = json.load(f)
+            if status_data.get("state") == "running":
+                print("\n⚠️  [WARN] Interrupted ingestion detected. Resetting to failed state.")
+                status_data["state"] = "failed"
+                status_data["message"] = "Ingestion was interrupted by a backend crash or restart."
+                status_data["progress"] = 0
+                with open(status_file, "w") as f:
+                    json.dump(status_data, f)
+        except Exception as e:
+            print(f"Failed to check/reset ingest status on boot: {e}")
+
+    # 3. Sync rag_engine_ref with rag_engine
+    global rag_engine_ref
+    # 4. Load RAG Engine
+    try:
+        rag_engine = FASAEngine()
+        rag_engine_ref["engine"] = rag_engine
+    except Exception as e:
+        print(f"\n❌ [CRITICAL] Neural Engine is OFFLINE. Proceeding with limited functionality.")
+        print(f"   Reason: {e}\n")
+
+# --- Pydantic Models (Data Validation) ---
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+class GmpSignatureRequest(BaseModel):
+    username: str
+    password: str
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    role: str
+    justification: str
+
+class ChatRequest(BaseModel):
+    message: str
+    rewrite_query: bool = False
+    target_language: str = "English"
+
+class SearchRequest(BaseModel):
+    query: str
+
+class ConfigUpdate(BaseModel):
+    key: str
+    value: str
+    justification: str
+
+class IngestRequest(BaseModel):
+    incremental: bool = True
+    justification: str
+
+class ResetPasswordRequest(BaseModel):
+    username: str
+    old_password: Optional[str] = None
+    new_password: str
+
+class ForceResetRequest(BaseModel):
+    justification: str
+
+class AdvancedConfigUpdate(BaseModel):
+    main_system_prompt: str
+    refine_system_prompt: str
+    query_rewrite_prompt: str
+    llm_temperature: float
+    llm_context_window: int
+    retrieval_top_k: int
+    rerank_top_n: int
+    retrieval_alpha: float
+    document_prefixes: str
+    version_prefixes: str
+    justification: str
+
+# ================= AUTHENTICATION =================
+
+import re
+
+def validate_password_rules(password: str):
+    from src.auth.database import get_config
+    try:
+        min_len = int(get_config("min_password_length") or 5)
+    except (TypeError, ValueError):
+        min_len = 5
+        
+    if len(password) < min_len:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {min_len} characters long.")
+    if len(password) > 128:
+        raise HTTPException(status_code=400, detail="Password cannot exceed 128 characters.")
+        
+    if " " in password:
+        raise HTTPException(status_code=400, detail="Password cannot contain spaces.")
+    if ">>" in password or "^^" in password:
+        raise HTTPException(status_code=400, detail="Password cannot contain the sequences '>>' or '^^'.")
+    if not re.match(r'^[\x21-\x7EòàùÒÀÙ]+$', password):
+        raise HTTPException(status_code=400, detail="Password contains invalid characters or emojis. Only standard symbols and specific accents (òàùÒÀÙ) are allowed.")
+
+def sanitize_and_validate_username(username: str) -> str:
+    cleaned = username.strip().lower()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Username cannot be empty.")
+    if len(cleaned) < 5 or len(cleaned) > 30:
+        raise HTTPException(status_code=400, detail="Username must be between 5 and 30 characters.")
+    if not re.match(r"^[a-z0-9_]+$", cleaned):
+        raise HTTPException(status_code=400, detail="Username can only contain letters, numbers, and underscores (no spaces).")
+    return cleaned
+
+from datetime import datetime, timedelta
+
+# In backend/main.py
+
+@app.post("/auth/login", response_model=Token)
+async def login_for_access_token(request: Request, form_data: LoginRequest):
+    form_data.username = form_data.username.strip().lower()
+    user = get_user(form_data.username)
+    is_emergency_override = False
+    
+    # --- PERMANENT DEACTIVATION CHECK ---
+    if user and len(user) > 9 and user[9] == 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account deactivated. Contact an Administrator."
+        )
+
+    # --- PERMANENT LOCKOUT CHECK & OVERRIDE ---
+    if user and len(user) > 5 and user[5] == 1: # is_locked
+        # Check for Super Admin Emergency Override Key
+        from src.auth.database import HARDCODED_SUPER_ADMIN_UNLOCK_KEY
+        if user[2] == "FASA SUPER ADMIN" and form_data.password == HARDCODED_SUPER_ADMIN_UNLOCK_KEY:
+            is_emergency_override = True
+            log_audit_event(
+                event_category="SECURITY",
+                event_action="EMERGENCY_OVERRIDE_USED",
+                user_id=form_data.username,
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent"),
+                details=json.dumps({"message": "Super Admin logged in using emergency override key. Account remains locked until manually reset."})
+            )
+        else:
+            reason = user[6] if len(user) > 6 and user[6] else "Contact an Administrator."
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Account locked. Reason: {reason}"
+            )
+
+    # --- REACTIVE PASSWORD CHANGE CHECKS ---
+    if user and user[2] != "FASA SUPER ADMIN":
+        force_reset = user[8] if len(user) > 8 else 0
+        if force_reset == 1:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"type": "ADMIN_RESET_REQUIRED", "username": form_data.username}
+            )
+
+    # --- STANDARD PASSWORD CHECK (Skipped if using valid override key) ---
+    if not is_emergency_override:
+        if not user or not verify_password(form_data.password, user[1]):
+            log_audit_event(
+                event_category="AUTH",
+                event_action="LOGIN_FAILED",
+                user_id=form_data.username,
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent")
+            )
+            
+            if user:
+                from src.auth.database import increment_failed_attempts, update_user_lock_status
+                increment_failed_attempts(form_data.username)
+                user_updated = get_user(form_data.username)
+                max_failed_logins = int(get_config("max_failed_logins") or 3)
+                
+                if user_updated[3] >= max_failed_logins:
+                    reason_text = f"Blocked due to {max_failed_logins} failed login attempts."
+                    update_user_lock_status(form_data.username, True, reason_text)
+                    
+                    log_audit_event(
+                        event_category="SECURITY",
+                        event_action="USER_LOCKED_OUT",
+                        user_id=form_data.username,
+                        ip_address=request.client.host if request.client else None,
+                        device_info=request.headers.get("User-Agent"),
+                        details=json.dumps({"reason": "Max failed logins exceeded"})
+                    )
+
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect username or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        # Reactive Password Expiration check (TTL) ONLY if password was valid
+        if not is_emergency_override and len(user) > 7 and user[7] and user[2] != "FASA SUPER ADMIN":
+            password_last_changed_str = user[7]
+            try:
+                last_changed = datetime.fromisoformat(password_last_changed_str)
+            except ValueError:
+                last_changed = datetime.utcnow()
+            
+            expiration_days = int(get_config("password_expiration_days") or 90)
+            if (datetime.utcnow() - last_changed).days >= expiration_days:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"type": "PASSWORD_EXPIRED", "username": form_data.username}
+                )
+
+    
+    from src.auth.database import reset_failed_attempts
+    reset_failed_attempts(form_data.username)
+    db_timeout = get_config("session_timeout_minutes")
+    try:
+        token_expires = int(db_timeout)
+    except (TypeError, ValueError):
+        token_expires = 30 
+
+    access_token_expires = timedelta(minutes=token_expires)
+    
+    access_token = create_access_token(
+        data={"sub": user[0], "role": user[2]},
+        expires_delta=access_token_expires
+    )
+
+    log_audit_event(
+        event_category="AUTH",
+        event_action="LOGIN_SUCCESS",
+        user_id=user[0],
+        user_role=user[2],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent")
+    )
+
+    return {"access_token": access_token, "token_type": "bearer", "role": user[2], "username": user[0]}
+
+@app.post("/auth/reset-password")
+async def reset_password(request: Request, payload: ResetPasswordRequest):
+    validate_password_rules(payload.new_password)
+    user = get_user(payload.username)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if len(user) > 5 and user[5] == 1:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account locked. Reason: {user[6] if len(user) > 6 and user[6] else 'Contact an Administrator.'}"
+        )
+
+    # =================================================================
+    # ADD THIS BLOCK: Prevent reusing the current password
+    # =================================================================
+    if verify_password(payload.new_password, user[1]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, 
+            detail="New password cannot be the same as your current password."
+        )
+    # =================================================================
+
+    force_reset = user[8] if len(user) > 8 else 0
+    from src.auth.database import update_password, increment_failed_attempts, update_user_lock_status
+    from src.auth.security import hash_password
+
+    if force_reset == 1:
+        new_hashed = hash_password(payload.new_password)
+        update_password(payload.username, new_hashed)
+        log_audit_event(
+            event_category="AUTH",
+            event_action="PASSWORD_CHANGED_ADMIN_FORCED",
+            user_id=payload.username,
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "Admin Forced Password Reset Completed"})
+        )
+        return {"status": "success"}
+
+    # Expiry TTL check
+    password_last_changed_str = user[7] if len(user) > 7 and user[7] else str(datetime.utcnow())
+    try:
+        last_changed = datetime.fromisoformat(password_last_changed_str)
+    except ValueError:
+        last_changed = datetime.utcnow()
+        
+    expiration_days = int(get_config("password_expiration_days") or 90)
+    
+    if (datetime.utcnow() - last_changed).days >= expiration_days:
+        if not payload.old_password or not verify_password(payload.old_password, user[1]):
+            # Apply max failed login limits to old_password guess!
+            increment_failed_attempts(payload.username)
+            user_updated = get_user(payload.username)
+            max_failed_logins = int(get_config("max_failed_logins") or 3)
+            
+            if user_updated[3] >= max_failed_logins:
+                reason_text = f"Blocked due to {max_failed_logins} failed old-password reset attempts."
+                update_user_lock_status(payload.username, True, reason_text)
+                log_audit_event(
+                    event_category="SECURITY",
+                    event_action="USER_LOCKED_OUT",
+                    user_id=payload.username,
+                    ip_address=request.client.host if request.client else None,
+                    device_info=request.headers.get("User-Agent"),
+                    details=json.dumps({"reason": "Max failed logins exceeded during password reset"})
+                )
+            
+            raise HTTPException(status_code=400, detail="Invalid old password")
+        
+        # Reset failed attempts on success
+        from src.auth.database import reset_failed_attempts
+        reset_failed_attempts(payload.username)
+        
+        new_hashed = hash_password(payload.new_password)
+        update_password(payload.username, new_hashed)
+        log_audit_event(
+            event_category="AUTH",
+            event_action="PASSWORD_CHANGED_EXPIRED",
+            user_id=payload.username,
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "Password Expired (TTL) Reset Completed"})
+        )
+        return {"status": "success"}
+
+    raise HTTPException(status_code=403, detail="No password reset required")
+
+@app.post("/auth/verify-signature")
+async def verify_gmp_signature(request: Request, sig: GmpSignatureRequest, current_user: dict = Depends(get_current_user)):
+    if sig.username != current_user['username']:
+        log_audit_event(
+            event_category="AUTH",
+            event_action="GMP_SIGNATURE_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "Attempted to sign for another user", "target_user": sig.username})
+        )
+        raise HTTPException(status_code=403, detail="Can only sign for yourself")
+    
+    user = get_user(sig.username)
+    if not user or not verify_password(sig.password, user[1]):
+        log_audit_event(
+            event_category="AUTH",
+            event_action="GMP_SIGNATURE_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "Invalid password"})
+        )
+        raise HTTPException(status_code=400, detail="Invalid signature credentials. Please try again.")
+        
+    return {"status": "verified"}
+
+@app.post("/auth/logout")
+async def logout(request: Request, current_user: dict = Depends(get_current_user)):
+    log_audit_event(
+        event_category="AUTH",
+        event_action="LOGOUT",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent")
+    )
+    return {"status": "logged_out"}
+
+@app.get("/auth/me")
+async def read_users_me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+# ================= USER MANAGEMENT =================
+
+@app.get("/users")
+async def list_users(current_user: dict = Depends(get_current_user)):
+    if "users:manage" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    users = get_all_users()
+    return [{"username": u[0], "role": u[1], "created_at": u[2], "created_by": u[3], "is_locked": bool(u[4]) if len(u) > 4 else False, "is_active": bool(u[5]) if len(u) > 5 else True} for u in users]
+
+class UserLockStatusUpdate(BaseModel):
+    is_locked: bool
+    justification: str
+
+class UserActivationStatusUpdate(BaseModel):
+    is_active: bool
+    justification: str
+
+@app.patch("/users/{username}/activation")
+async def change_user_activation_status(username: str, update: UserActivationStatusUpdate, request: Request, current_user: dict = Depends(get_current_user)):
+    username = username.strip().lower()
+    if "users:manage" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    if username == "root":
+        raise HTTPException(400, "Cannot deactivate root")
+    
+    if current_user['username'] == username:
+        raise HTTPException(400, "Users cannot change their own activation status")
+        
+    from src.auth.database import get_user, update_user_activation_status
+    target_user = get_user(username)
+    if not target_user:
+        raise HTTPException(404, "User not found")
+        
+    old_active = "Active" if (len(target_user) > 9 and target_user[9] == 1) else "Deactivated"
+    new_active = "Active" if update.is_active else "Deactivated"
+
+    update_user_activation_status(username, update.is_active)
+    
+    log_audit_event(
+        event_category="USER_MANAGEMENT",
+        event_action="USER_ACTIVATION_CHANGED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        previous_value=old_active,
+        new_value=new_active,
+        justification=update.justification,
+        details=json.dumps({"target_user": username})
+    )
+    return {"status": "updated", "is_active": update.is_active}
+
+@app.patch("/users/{username}/status")
+async def change_user_lock_status(username: str, update: UserLockStatusUpdate, request: Request, current_user: dict = Depends(get_current_user)):
+    username = username.strip().lower()
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'Admin']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": f"User Lock Status for {username}"})
+        )
+        raise HTTPException(403, "Access Denied")
+    
+    if current_user['username'] == username:
+        raise HTTPException(400, "Users cannot change their own lock status")
+    
+    from src.auth.database import get_user, update_user_lock_status
+    target_user = get_user(username)
+    if not target_user:
+        raise HTTPException(404, "User not found")
+        
+    if target_user[2] == 'FASA SUPER ADMIN' and current_user['role'] != 'FASA SUPER ADMIN':
+        raise HTTPException(403, "System Protection: Only a FASA SUPER ADMIN can modify another Super Admin's lock status.")
+        
+    old_locked = "Locked" if (len(target_user) > 5 and target_user[5] == 1) else "Active"
+    new_locked = "Locked" if update.is_locked else "Active"
+
+    reason = update.justification if update.is_locked else None
+    update_user_lock_status(username, update.is_locked, reason)
+    
+    log_audit_event(
+        event_category="USER_MANAGEMENT",
+        event_action="USER_LOCK_STATUS_CHANGED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        previous_value=old_locked,
+        new_value=new_locked,
+        justification=update.justification,
+        details=json.dumps({"target_user": username})
+    )
+    return {"status": "updated", "is_locked": update.is_locked}
+
+@app.patch("/users/{username}/force-reset")
+async def force_user_reset(username: str, update: ForceResetRequest, request: Request, current_user: dict = Depends(get_current_user)):
+    username = username.strip().lower()
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'Admin']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": f"Force Reset for {username}"})
+        )
+        raise HTTPException(403, "Access Denied")
+    
+    if current_user['username'] == username:
+        raise HTTPException(400, "Users cannot force reset their own password")
+    
+    from src.auth.database import get_user, flag_user_for_reset
+    target_user = get_user(username)
+    if not target_user:
+        raise HTTPException(404, "User not found")
+        
+    if target_user[2] == 'FASA SUPER ADMIN':
+        raise HTTPException(403, "Super Admin accounts cannot be forced to reset passwords.")
+        
+    flag_user_for_reset(username)
+    
+    log_audit_event(
+        event_category="SECURITY",
+        event_action="USER_FLAGGED_FOR_PASSWORD_RESET",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        justification=update.justification,
+        details=json.dumps({"target_user": username})
+    )
+    return {"status": "flagged"}
+
+@app.post("/users")
+async def add_user(request: Request, user: UserCreate, current_user: dict = Depends(get_current_user)):
+    user.username = sanitize_and_validate_username(user.username)
+    validate_password_rules(user.password)
+    if "users:manage" not in current_user['grants']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "User Management"})
+        )
+        raise HTTPException(403, "Access Denied")
+    success = create_user(user.username, user.password, user.role, current_user['username'])
+    if not success:
+        log_audit_event(
+            event_category="USER_MANAGEMENT",
+            event_action="USER_CREATION_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "User already exists", "target_user": user.username})
+        )
+        raise HTTPException(400, "User already exists")
+    
+    log_audit_event(
+        event_category="USER_MANAGEMENT",
+        event_action="USER_CREATED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        new_value=f"Username: {user.username}, Role: {user.role}",
+        justification=user.justification
+    )
+    
+    return {"status": "created"}
+
+@app.delete("/users/{username}")
+async def remove_user(username: str, justification: str, request: Request, current_user: dict = Depends(get_current_user)):
+    username = username.strip().lower()
+    if "users:manage" not in current_user['grants']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "User Management"})
+        )
+        raise HTTPException(403, "Access Denied")
+
+    if current_user['username'] == username:
+        raise HTTPException(400, "Users cannot delete their own accounts")
+        
+    if current_user['role'] == 'Admin':
+        from src.auth.database import get_config
+        admin_can_delete = get_config("admin_can_delete_users")
+        if admin_can_delete != "true":
+            raise HTTPException(403, "Admin deletion rights revoked")
+            
+    if username == "root":
+        log_audit_event(
+            event_category="USER_MANAGEMENT",
+            event_action="USER_DELETION_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": "Attempted to delete root user"})
+        )
+        raise HTTPException(400, "Cannot delete root")
+    delete_user(username)
+    
+    log_audit_event(
+        event_category="USER_MANAGEMENT",
+        event_action="USER_DELETED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        previous_value=username,
+        justification=justification
+    )
+    
+    return {"status": "deleted"}
+
+# ================= SOP MANAGEMENT =================
+
+# 👇 UPDATED: Pydantic model for status updates
+class SopStatusUpdate(BaseModel):
+    filename: str
+    active: bool
+    justification: str
+
+@app.get("/sops")
+async def list_sops(current_user: dict = Depends(get_current_user)):
+    """
+    Fetches all SOPs from the SQLite Database. 
+    Returns sop_id mapped to 'filename' for Frontend compatibility.
+    """
+    docs = get_all_documents()
+    result = []
+    
+    for doc in docs:
+        sop_id, original_filename, doc_number, title, version, status, ingested_at, file_hash = doc
+        
+        result.append({
+            "filename": sop_id, # Frontend expects 'filename' for ID actions (deletes, status toggle)
+            "original_filename": original_filename, # New field for UI display
+            "title": title if title else original_filename,
+            "doc_number": doc_number if doc_number else "---",
+            "version": version if version else "---",
+            "status": status, 
+            "is_indexed": status != "Pending",
+            "ingestion_date": ingested_at.split()[0] if ingested_at else "-"
+        })
+    return result
+
+@app.patch("/sops/status")
+async def update_sop_status(request: Request, update: SopStatusUpdate, current_user: dict = Depends(get_current_user)):
+    """
+    Toggles an SOP between Active and Inactive without deleting it.
+    """
+    if "sop:upload" not in current_user['grants']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "SOP Management"})
+        )
+        raise HTTPException(403, "Access Denied")
+    
+    engine = rag_engine_ref.get("engine")
+    if not engine:
+        raise HTTPException(503, "Neural Engine not ready")
+
+    from qdrant_client import models as rest_models
+    
+    try:
+        client = engine.index.vector_store.client
+        new_status = "Active" if update.active else "Inactive"
+        
+        # Update SQLite Document Registry
+        change_document_status(update.filename, new_status)
+        
+        # Filter to find all chunks for this sop_id in Qdrant
+        # Since pipeline.py saves metadata with sop_id, we filter by sop_id
+        scroll_filter = rest_models.Filter(
+            must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=update.filename))]
+        )
+        
+        # Update payload for all chunks in Qdrant
+        client.set_payload(
+            collection_name="fasa_sops", 
+            payload={"status": new_status}, 
+            points=scroll_filter
+        )
+        
+        from src.auth.database import get_document_by_sop_id
+        doc = get_document_by_sop_id(update.filename)
+        doc_details = None
+        if doc:
+            doc_details = {
+                "sop_id": doc[0],
+                "original_filename": doc[1],
+                "doc_number": doc[2],
+                "title": doc[3],
+                "version": doc[4]
+            }
+        else:
+            doc_details = {"sop_id": update.filename}
+        
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_STATUS_CHANGED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            previous_value="Active" if not update.active else "Inactive",
+            new_value=new_status,
+            details=json.dumps(doc_details),
+            justification=update.justification
+        )
+        
+        return {"status": "updated", "new_state": new_status}
+    except Exception as e:
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_STATUS_CHANGE_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": str(e), "filename": update.filename})
+        )
+        raise HTTPException(500, f"Failed to update status: {str(e)}")
+
+class MetadataUpdateItem(BaseModel):
+    sop_id: str
+    doc_number: str
+    title: str
+    version: str
+
+class MetadataUpdateRequest(BaseModel):
+    updates: List[MetadataUpdateItem]
+
+@app.put("/sops/metadata")
+async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest, current_user: dict = Depends(get_current_user)):
+    if "sop:upload" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    engine = rag_engine_ref.get("engine")
+    if not engine:
+        raise HTTPException(503, "Neural Engine not ready")
+        
+    from src.auth.database import get_all_documents, update_document_metadata
+    
+    # Get current docs to check what actually changed
+    all_docs = get_all_documents()
+    docs_map = {doc[0]: doc for doc in all_docs}
+    
+    changed_count = 0
+    for item in payload.updates:
+        doc = docs_map.get(item.sop_id)
+        if not doc:
+            continue
+            
+        old_doc_num = doc[2]
+        old_title = doc[3]
+        old_version = doc[4]
+        status = doc[5]
+        
+        # Check if anything changed
+        if (old_doc_num == item.doc_number and 
+            old_title == item.title and 
+            old_version == item.version):
+            continue
+            
+        # Update SQLite
+        update_document_metadata(item.sop_id, item.doc_number, item.title, item.version, status)
+        
+        # Update Qdrant
+        if hasattr(engine, "index") and engine.index:
+            try:
+                engine.index.vector_store.update_sop_metadata(
+                    item.sop_id, item.doc_number, item.title, item.version
+                )
+            except Exception as e:
+                print(f"Warning: Failed to update Qdrant metadata: {e}")
+        
+        changed_count += 1
+        
+        # Log Audit Event
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_METADATA_UPDATED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({
+                "sop_id": item.sop_id,
+                "old": {"doc_num": old_doc_num, "title": old_title, "version": old_version},
+                "new": {"doc_num": item.doc_number, "title": item.title, "version": item.version}
+            })
+        )
+        
+    return {"status": "success", "updated_count": changed_count}
+
+@app.post("/sops/upload")
+async def upload_sop(request: Request, files: List[UploadFile] = File(...), current_user: dict = Depends(get_current_user)):
+    if "sop:upload" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    saved_count = 0
+    for file in files:
+        content = await file.read()
+        file_hash = hashlib.sha256(content).hexdigest()
+        
+        existing = get_document_by_hash(file_hash)
+        if existing:
+            log_audit_event(
+                event_category="SOP",
+                event_action="SOP_UPLOAD_REJECTED",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent"),
+                details=json.dumps({"filename": file.filename, "reason": "Duplicate file hash"})
+            )
+            continue
+            
+        sop_id = add_pending_document(file.filename, file_hash)
+        if not sop_id:
+            raise HTTPException(500, f"Failed to register document registry: {file.filename}")
+            
+        file_path = os.path.join(CFG.DATA_DIR, f"{sop_id}.pdf")
+        
+        with open(file_path, "wb") as buffer:
+            buffer.write(content)
+            
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_UPLOADED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"original_filename": file.filename, "sop_id": sop_id})
+        )
+        saved_count += 1
+    return {"saved": saved_count}
+
+
+
+@app.delete("/sops/{filename}")
+async def delete_sop(filename: str, justification: str, request: Request, current_user: dict = Depends(get_current_user)):
+    if "sop:upload" not in current_user['grants']:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "SOP Management"})
+        )
+        raise HTTPException(403, "Access Denied")
+    try:
+        from src.auth.database import get_document_by_sop_id
+        doc = get_document_by_sop_id(filename)
+        doc_details = None
+        if doc:
+            doc_details = {
+                "sop_id": doc[0],
+                "original_filename": doc[1],
+                "doc_number": doc[2],
+                "title": doc[3],
+                "version": doc[4]
+            }
+
+        if delete_sop_workflow(filename, rag_engine_instance=rag_engine_ref["engine"]):
+            log_audit_event(
+                event_category="SOP",
+                event_action="SOP_DELETED",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent"),
+                previous_value=filename,
+                details=json.dumps(doc_details) if doc_details else None,
+                justification=justification
+            )
+            return {"status": "deleted", "file": filename}
+        else:
+            log_audit_event(
+                event_category="SOP",
+                event_action="SOP_DELETION_FAILED",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=request.client.host if request.client else None,
+                device_info=request.headers.get("User-Agent"),
+                details=json.dumps({"reason": "Workflow returned false", "filename": filename})
+            )
+            raise HTTPException(500, "Deletion workflow failed")
+    except Exception as e:
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_DELETION_FAILED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"reason": str(e) if "e" in locals() else "Workflow returned false", "filename": filename})
+        )
+        raise HTTPException(500, f"Deletion failed: {str(e)}")
+
+
+# Import the new wrapper
+from src.ingestion.task_runner import ingestion_worker_wrapper, STATUS_FILE
+
+# ... existing code ...
+
+@app.post("/sops/ingest")
+async def trigger_ingest(
+    request: Request,
+    payload: IngestRequest,
+    background_tasks: BackgroundTasks, 
+    current_user: dict = Depends(get_current_user)
+):
+    if "sop:ingest" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    # 1. Reset Status File Immediately
+    with open(STATUS_FILE, "w") as f:
+        json.dump({"state": "running", "message": "Starting...", "progress": 0}, f)
+
+    # 1.5 Extract Audit Info
+    audit_context = {
+        "user_id": current_user['username'],
+        "user_role": current_user['role'],
+        "ip_address": request.client.host if request.client else None,
+        "device_info": request.headers.get("User-Agent"),
+        "justification": payload.justification
+    }
+
+    engine = rag_engine_ref.get("engine")
+
+    # 2. Launch Wrapper in Background
+    background_tasks.add_task(ingestion_worker_wrapper, CFG.DATA_DIR, payload.incremental, engine, audit_context)
+    
+    return {"status": "Ingestion started"}
+
+
+# 👇 NEW ENDPOINT: Frontend polls this to see progress
+@app.get("/sops/ingest/status")
+async def get_ingest_status(current_user: dict = Depends(get_current_user)):
+    if not os.path.exists(STATUS_FILE):
+        return {"state": "idle", "progress": 0, "message": "Ready"}
+    try:
+        with open(STATUS_FILE, "r") as f:
+            return json.load(f)
+    except:
+        return {"state": "error", "progress": 0, "message": "Failed to read status"}
+
+@app.post("/sops/ingest/acknowledge")
+async def acknowledge_ingest_status(current_user: dict = Depends(get_current_user)):
+    if "sop:ingest" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    with open(STATUS_FILE, "w") as f:
+        json.dump({"state": "idle", "progress": 0, "message": "Ready"}, f)
+    return {"status": "acknowledged"}
+
+# ================= CHAT =================
+
+active_chat_queries = 0
+chat_queue_lock = threading.Lock()
+
+@app.post("/chat")
+def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user),
+    _lock: None = Depends(require_system_online),
+):
+    if not rag_engine_ref["engine"]:
+        raise HTTPException(503, "Neural Engine not ready")
+
+    global active_chat_queries
+    
+    max_queue_size = int(get_config("max_chat_queue_size") or 5)
+    
+    with chat_queue_lock:
+        if active_chat_queries >= max_queue_size:
+            raise HTTPException(503, "Server Busy")
+        active_chat_queries += 1
+
+    try:
+        # [FAST-TRACK] Intercept conversational queries to bypass RAG
+        fast_response = check_fast_track(request.message)
+        if fast_response:
+            return fast_response
+        # [END FAST-TRACK]
+        return rag_engine_ref["engine"].query(request.message, rewrite_query=request.rewrite_query, target_language=request.target_language)
+    except Exception as e:
+        raise HTTPException(500, str(e))
+    finally:
+        with chat_queue_lock:
+            active_chat_queries -= 1
+
+@app.post("/search")
+def search_term(
+    request: SearchRequest,
+    current_user: dict = Depends(get_current_user),
+    _lock: None = Depends(require_system_online),
+):
+    if not rag_engine_ref["engine"]:
+        raise HTTPException(503, "Neural Engine not ready")
+    try:
+        results = rag_engine_ref["engine"].search(request.query)
+        return results
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+class ExportAuditRequest(BaseModel):
+    export_type: str # "ACTIVE_SOPS", "INGESTION_BATCH"
+    format: str # "EXCEL", "CSV"
+    details: dict = {}
+
+@app.post("/audit/log-export")
+async def log_export_action(request: Request, payload: ExportAuditRequest, current_user: dict = Depends(get_current_user)):
+    log_audit_event(
+        event_category="AUDIT_ACCESS",
+        event_action="METADATA_EXPORTED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        details=json.dumps({
+            "export_type": payload.export_type,
+            "format": payload.format,
+            **payload.details
+        })
+    )
+    return {"status": "logged"}
+
+# ================= AUDIT TRAIL =================
+
+@app.get("/audit/logs")
+async def get_audit_logs(
+    request: Request,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user_id: Optional[str] = None,
+    event_category: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
+        raise HTTPException(403, "Access Denied")
+    user_name = current_user['username']
+    
+    from src.auth.database import get_connection
+    conn = get_connection()
+    c = conn.cursor()
+    query = "SELECT * FROM audit_logs WHERE 1=1"
+    params = []
+    
+    if date_from:
+        query += " AND timestamp_utc >= ?"
+        params.append(date_from)
+    if date_to:
+        query += " AND timestamp_utc <= ?"
+        params.append(date_to)
+    if user_id:
+        query += " AND user_id LIKE ?"
+        params.append(f"%{user_id}%")
+    if event_category:
+        query += " AND event_category = ?"
+        params.append(event_category)
+        
+    query += " ORDER BY timestamp_utc DESC"
+    
+    c.execute(query, params)
+    columns = [desc[0] for desc in c.description]
+    logs = []
+    for row in c.fetchall():
+        log_dict = dict(zip(columns, row))
+        if log_dict.get('details'):
+            try:
+                parsed = json.loads(log_dict['details'])
+                if isinstance(parsed, str):
+                    try:
+                        parsed = json.loads(parsed)
+                    except:
+                        pass
+                log_dict['details'] = parsed
+            except:
+                pass
+        logs.append(log_dict)
+    conn.close()
+    
+    return logs
+
+@app.get("/audit/export/csv")
+async def export_audit_csv(
+    request: Request, 
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user_id: Optional[str] = None,
+    event_category: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
+        raise HTTPException(403, "Access Denied")
+        
+    log_audit_event(
+        event_category="AUDIT_ACCESS",
+        event_action="EXPORT_CSV",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent")
+    )
+    
+    from src.auth.database import get_connection
+    conn = get_connection()
+    c = conn.cursor()
+    query = "SELECT * FROM audit_logs WHERE 1=1"
+    params = []
+    
+    if date_from:
+        query += " AND timestamp_utc >= ?"
+        params.append(date_from)
+    if date_to:
+        query += " AND timestamp_utc <= ?"
+        params.append(date_to)
+    if user_id:
+        query += " AND user_id LIKE ?"
+        params.append(f"%{user_id}%")
+    if event_category:
+        query += " AND event_category = ?"
+        params.append(event_category)
+        
+    query += " ORDER BY timestamp_utc ASC"
+    c.execute(query, params)
+    columns = [desc[0] for desc in c.description]
+    rows = c.fetchall()
+    conn.close()
+    
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow(row)
+        
+    writer.writerow([])
+    writer.writerow(["--- EXPORT METADATA ---"])
+    
+    filters_applied = []
+    if date_from: filters_applied.append(f"Date From: {date_from}")
+    if date_to: filters_applied.append(f"Date To: {date_to}")
+    if user_id: filters_applied.append(f"User ID: {user_id}")
+    if event_category: filters_applied.append(f"Category: {event_category}")
+    
+    if not filters_applied:
+        writer.writerow(["Filters Applied:", "None (Full Export)"])
+    else:
+        writer.writerow(["Filters Applied:"])
+        for f in filters_applied:
+            writer.writerow(["", f])
+            
+    output.seek(0)
+    
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=audit_trail.csv"}
+    )
+
+@app.get("/audit/export/pdf")
+async def export_audit_pdf(
+    request: Request, 
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user_id: Optional[str] = None,
+    event_category: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
+        raise HTTPException(403, "Access Denied")
+        
+    log_audit_event(
+        event_category="AUDIT_ACCESS",
+        event_action="EXPORT_PDF",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent")
+    )
+    
+    from src.auth.database import get_connection
+    conn = get_connection()
+    c = conn.cursor()
+    query = "SELECT timestamp_utc, user_id, user_role, event_category, event_action, justification, record_hash FROM audit_logs WHERE 1=1"
+    params = []
+    
+    if date_from:
+        query += " AND timestamp_utc >= ?"
+        params.append(date_from)
+    if date_to:
+        query += " AND timestamp_utc <= ?"
+        params.append(date_to)
+    if user_id:
+        query += " AND user_id LIKE ?"
+        params.append(f"%{user_id}%")
+    if event_category:
+        query += " AND event_category = ?"
+        params.append(event_category)
+        
+    query += " ORDER BY timestamp_utc ASC"
+    c.execute(query, params)
+    rows = c.fetchall()
+    conn.close()
+    
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(letter))
+    elements = []
+    
+    styles = getSampleStyleSheet()
+    normal_style = styles['Normal']
+    normal_style.wordWrap = 'CJK'
+    
+    elements.append(Paragraph("FASA Regulatory Audit Trail", styles['Title']))
+    elements.append(Spacer(1, 12))
+    
+    data = [["Timestamp (UTC)", "User ID", "Role", "Category", "Action", "Justification", "Record Hash"]]
+    for row in rows:
+        data.append([
+            Paragraph(str(row[0][:19]), normal_style), 
+            Paragraph(str(row[1] or "SYSTEM"), normal_style),
+            Paragraph(str(row[2] or ""), normal_style),
+            Paragraph(str(row[3] or ""), normal_style), 
+            Paragraph(str(row[4] or ""), normal_style), 
+            Paragraph(str(row[5] or ""), normal_style), 
+            Paragraph(str(row[6][:12] + "...") if row[6] else "", normal_style)
+        ])
+        
+    t = Table(data, colWidths=[100, 80, 80, 100, 140, 150, 70])
+    t.setStyle(TableStyle([
+        ('BACKGROUND', (0,0), (-1,0), colors.grey),
+        ('TEXTCOLOR', (0,0), (-1,0), colors.whitesmoke),
+        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+        ('VALIGN', (0,0), (-1,-1), 'TOP'),
+        ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
+        ('BOTTOMPADDING', (0,0), (-1,0), 12),
+        ('BACKGROUND', (0,1), (-1,-1), colors.beige),
+        ('GRID', (0,0), (-1,-1), 1, colors.black),
+    ]))
+    elements.append(t)
+    
+    filters_applied = []
+    if date_from: filters_applied.append(f"Date From: {date_from}")
+    if date_to: filters_applied.append(f"Date To: {date_to}")
+    if user_id: filters_applied.append(f"User ID: {user_id}")
+    if event_category: filters_applied.append(f"Category: {event_category}")
+    
+    metadata_html = "<b>Export Parameters & Filters Applied:</b><br/>"
+    if not filters_applied:
+        metadata_html += "None (Full Export)"
+    else:
+        metadata_html += "<br/>".join([f"• {f}" for f in filters_applied])
+        
+    elements.append(Spacer(1, 24))
+    elements.append(Paragraph(metadata_html, styles['Normal']))
+    
+    report_text = json.dumps(rows, default=str)
+    report_hash = hashlib.sha256(report_text.encode('utf-8')).hexdigest()
+    
+    elements.append(Spacer(1, 24))
+    elements.append(Paragraph(f"<b>Cryptographic Integrity Seal (SHA-256):</b><br/>{report_hash}", styles['Normal']))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    
+    return StreamingResponse(
+        buffer, 
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=audit_trail.pdf"}
+    )
+
+# ================= SYSTEM CONFIG =================
+@app.get("/system/config")
+async def get_sys_config(current_user: dict = Depends(get_current_user)):
+    # Check if the engine is actually loaded in memory
+    is_alive = rag_engine_ref.get("engine") is not None
+    return {
+        "active_model": get_config("active_model"),
+        "timeout": get_config("session_timeout_minutes"),
+        "max_failed_logins": get_config("max_failed_logins"),
+        "password_expiration_days": get_config("password_expiration_days"),
+        "min_password_length": get_config("min_password_length"),
+        "max_chat_queue_size": get_config("max_chat_queue_size") or "5",
+        "query_rewrite_enabled": get_config("query_rewrite_enabled") or "true",
+        "debug_save_chunks": get_config("debug_save_chunks") or "true",
+        "language_selector_enabled": get_config("language_selector_enabled") or "true",
+        "admin_can_delete_users": get_config("admin_can_delete_users") or "false",
+        "engine_alive": is_alive
+    }
+
+@app.get("/system/feature-flags")
+async def get_feature_flags(current_user: dict = Depends(get_current_user)):
+    """Lightweight endpoint any authenticated user can call to check feature visibility."""
+    return {
+        "query_rewrite_enabled": (get_config("query_rewrite_enabled") or "true").lower() == "true",
+        "language_selector_enabled": (get_config("language_selector_enabled") or "true").lower() == "true",
+        "admin_can_delete_users": (get_config("admin_can_delete_users") or "false").lower() == "true"
+    }
+
+@app.post("/system/config")
+async def update_sys_config(request: Request, response: Response, conf: ConfigUpdate, current_user: dict = Depends(get_current_user)):
+    is_super_admin = "system:root" in current_user['grants']
+    is_admin = current_user['role'] == 'Admin'
+    super_admin_keys = ["active_model", "query_rewrite_enabled", "debug_save_chunks", "language_selector_enabled", "admin_can_delete_users", "max_chat_queue_size"]
+
+    has_access = False
+    if conf.key in super_admin_keys:
+        has_access = is_super_admin
+    else:
+        has_access = is_super_admin or is_admin
+
+    if not has_access:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "System Config"})
+        )
+        raise HTTPException(403, "Access Denied")
+    
+    # 1. SAVE TO DB FIRST (So the engine reads the new value if it has to reboot)
+    old_value = get_config(conf.key)
+    # --- HOTFIX: PREVENT NULL ROLLBACKS ---
+    if old_value is None:
+        if conf.key == "active_model":
+            old_value = CFG.DEFAULT_LLM_MODEL
+        else:
+            old_value = "" # Failsafe for other config keys
+    update_config(conf.key, conf.value)
+
+    # 2. HOT SWAP & ENGINE RECOVERY
+    if conf.key == "active_model":
+        engine = rag_engine_ref.get("engine")
+        
+        if engine:
+            # SCENARIO A: Engine is alive, perform a standard Hot-Swap
+            try:
+                print(f">>> ⚡ HOT-SWAP TRIGGERED: Verifying new switch to {conf.value}...")
+                engine.safe_switch_llm(conf.value)
+            except Exception as e:
+                update_config(conf.key, old_value) # Rollback DB on failure
+                print(f">>> ⚠️ Hot-Swap verification failed: {e}")
+                log_audit_event(
+                    event_category="CONFIG",
+                    event_action="CONFIG_UPDATE_FAILED",
+                    user_id=current_user['username'],
+                    user_role=current_user['role'],
+                    ip_address=request.client.host if request.client else None,
+                    device_info=request.headers.get("User-Agent"),
+                    details=json.dumps({"reason": str(e), "attempted_model": conf.value})
+                )
+                raise HTTPException(status_code=400, detail=str(e))
+        else:
+            # SCENARIO B: Engine crashed on startup. Attempt Cold Boot Recovery!
+            try:
+                print(f">>> ⚡ ENGINE RECOVERY: System booted with dead LLM. Attempting cold boot with {conf.value}...")
+                
+                # Import here to avoid circular dependencies
+                from src.rag import FASAEngine 
+                new_engine = FASAEngine()
+                
+                # Resurrect the global references
+                rag_engine_ref["engine"] = new_engine
+                
+                global rag_engine
+                rag_engine = new_engine
+                
+                print(">>> ✅ ENGINE RECOVERY SUCCESSFUL. System is online.")
+            except Exception as e:
+                update_config(conf.key, old_value) # Rollback DB on failure
+                print(f">>> ❌ ENGINE RECOVERY FAILED: {e}")
+                log_audit_event(
+                    event_category="CONFIG",
+                    event_action="CONFIG_UPDATE_FAILED",
+                    user_id=current_user['username'],
+                    user_role=current_user['role'],
+                    ip_address=request.client.host if request.client else None,
+                    device_info=request.headers.get("User-Agent"),
+                    details=json.dumps({"reason": str(e), "attempted_model": conf.value})
+                )
+                raise HTTPException(status_code=400, detail=f"Model failed health check: {str(e)}")
+
+    # 3. INSTANT SESSION REFRESH 
+    # If the admin just changed the timeout, instantly issue a new 
+    # token so the frontend timer updates immediately.
+    if conf.key == "session_timeout_minutes":
+        try:
+            new_timeout = int(conf.value)
+            new_expire = timedelta(minutes=new_timeout)
+            new_token = create_access_token(
+                data={"sub": current_user['username'], "role": current_user['role']},
+                expires_delta=new_expire
+            )
+            # The frontend Axios interceptor will catch this header and update local storage automatically
+            response.headers["X-Renewed-Token"] = new_token
+            print(f">>> ⚡ Instant Session Update: New token issued for {new_timeout} mins.")
+        except ValueError:
+            pass 
+            
+    # 4. LOG AUDIT TRAIL
+    log_audit_event(
+        event_category="CONFIG",
+        event_action=f"UPDATE_{conf.key.upper()}",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        previous_value=old_value,
+        new_value=conf.value,
+        justification=conf.justification
+    )
+    
+    return {"status": "success", "message": f"{conf.key} updated"}
+
+@app.get("/system/advanced-config")
+async def get_advanced_config(current_user: dict = Depends(get_current_user)):
+    if "system:root" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    return {
+        "main_system_prompt": get_config("main_system_prompt") or "",
+        "refine_system_prompt": get_config("refine_system_prompt") or "",
+        "query_rewrite_prompt": get_config("query_rewrite_prompt") or "",
+        "llm_temperature": float(get_config("llm_temperature") or CFG.LLM_TEMPERATURE),
+        "llm_context_window": int(get_config("llm_context_window") or CFG.LLM_CONTEXT_WINDOW),
+        "retrieval_top_k": int(get_config("retrieval_top_k") or CFG.RETRIEVAL_TOP_K),
+        "rerank_top_n": int(get_config("rerank_top_n") or CFG.RERANK_TOP_N),
+        "retrieval_alpha": float(get_config("retrieval_alpha") or CFG.RETRIEVAL_ALPHA),
+        "document_prefixes": get_config("document_prefixes") or "PROC-, SUP-, DOC-",
+        "version_prefixes": get_config("version_prefixes") or "V, V., Ver, Version, Rev, Rev.",
+    }
+
+@app.post("/system/advanced-config")
+async def update_advanced_config(request: Request, conf: AdvancedConfigUpdate, current_user: dict = Depends(get_current_user)):
+    if "system:root" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    
+    # Save values
+    update_config("main_system_prompt", conf.main_system_prompt)
+    update_config("refine_system_prompt", conf.refine_system_prompt)
+    update_config("query_rewrite_prompt", conf.query_rewrite_prompt)
+    update_config("llm_temperature", str(conf.llm_temperature))
+    update_config("llm_context_window", str(conf.llm_context_window))
+    update_config("retrieval_top_k", str(conf.retrieval_top_k))
+    update_config("rerank_top_n", str(conf.rerank_top_n))
+    update_config("retrieval_alpha", str(conf.retrieval_alpha))
+    update_config("document_prefixes", conf.document_prefixes)
+    update_config("version_prefixes", conf.version_prefixes)
+    
+    # Audit log
+    log_audit_event(
+        event_category="CONFIG",
+        event_action="UPDATE_ADVANCED_CONFIG",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        justification=conf.justification,
+        details=json.dumps({"updates": ["prompts", "hyperparameters"]})
+    )
+    
+    # Hot Reload Engine
+    engine = rag_engine_ref.get("engine")
+    if engine:
+        engine.reload_config()
+        
+    return {"status": "success", "message": "Advanced configurations updated."}
+
+
+
+# @app.post("/system/config")
+# async def update_sys_config(request: Request, response: Response, conf: ConfigUpdate, current_user: dict = Depends(get_current_user)):
+#     if "system:root" not in current_user['grants']:
+#         log_audit_event(
+#             event_category="SECURITY",
+#             event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+#             user_id=current_user['username'],
+#             user_role=current_user['role'],
+#             ip_address=request.client.host if request.client else None,
+#             device_info=request.headers.get("User-Agent"),
+#             details=json.dumps({"endpoint": "System Config"})
+#         )
+#         raise HTTPException(403, "Access Denied")
+    
+#     # --- HOT SWAP PRE-VERIFICATION ---
+#     engine = rag_engine_ref.get("engine")
+#     if conf.key == "active_model" and engine:
+#         try:
+#             print(f">>> ⚡ HOT-SWAP TRIGGERED: Verifying new switch to {conf.value}...")
+#             engine.safe_switch_llm(conf.value)
+#         except ValueError as e:
+#             print(f">>> ⚠️ Hot-Swap verification failed: {e}")
+#             log_audit_event(
+#                 event_category="CONFIG",
+#                 event_action="CONFIG_UPDATE_FAILED",
+#                 user_id=current_user['username'],
+#                 user_role=current_user['role'],
+#                 ip_address=request.client.host if request.client else None,
+#                 device_info=request.headers.get("User-Agent"),
+#                 details=json.dumps({"reason": str(e), "attempted_model": conf.value})
+#             )
+#             raise HTTPException(status_code=400, detail=str(e))
+#         except Exception as e:
+#             print(f">>> ⚠️ General Hot-Swap failure: {e}")
+#             log_audit_event(
+#                 event_category="CONFIG",
+#                 event_action="CONFIG_UPDATE_FAILED",
+#                 user_id=current_user['username'],
+#                 user_role=current_user['role'],
+#                 ip_address=request.client.host if request.client else None,
+#                 device_info=request.headers.get("User-Agent"),
+#                 details=json.dumps({"reason": str(e), "attempted_model": conf.value})
+#             )
+#             raise HTTPException(status_code=500, detail="Internal AI Engine Error during model swap.")
+
+#     # --- SAVE TO DB ---
+#     old_value = get_config(conf.key)
+#     update_config(conf.key, conf.value)
+
+
+#     # ================================================================
+#     # NEW: INSTANT SESSION REFRESH 
+#     # If the admin just changed the timeout, instantly issue a new 
+#     # token so the frontend timer updates immediately.
+#     # ================================================================
+#     if conf.key == "session_timeout_minutes":
+#         try:
+#             new_timeout = int(conf.value)
+#             new_expire = timedelta(minutes=new_timeout)
+#             new_token = create_access_token(
+#                 data={"sub": current_user['username'], "role": current_user['role']},
+#                 expires_delta=new_expire
+#             )
+#             # The frontend Axios interceptor will catch this header and update local storage automatically
+#             response.headers["X-Renewed-Token"] = new_token
+#             print(f">>> ⚡ Instant Session Update: New token issued for {new_timeout} mins.")
+#         except ValueError:
+#             pass # Failsafe in case a non-integer is passed
+#     # ================================================================
+    
+#     # --- LOG AUDIT TRAIL ---
+#     log_audit_event(
+#         event_category="CONFIG",
+#         event_action=f"UPDATE_{conf.key.upper()}",
+#         user_id=current_user['username'],
+#         user_role=current_user['role'],
+#         ip_address=request.client.host if request.client else None,
+#         device_info=request.headers.get("User-Agent"),
+#         previous_value=old_value,
+#         new_value=conf.value,
+#         justification=conf.justification
+#     )
+    
+#     return {"status": "success", "message": f"{conf.key} updated"}
+
+
+# ================= DISASTER RECOVERY =================
+
+@app.get(
+    "/disaster/export",
+    summary="Export full system snapshot",
+    description=(
+        "Streams a .tar.gz archive containing all three system pillars: "
+        "SQLite DB (hot-cloned), Qdrant vector snapshot, and raw SOP files. "
+        "Super Admin only."
+    ),
+    tags=["Disaster Recovery"],
+)
+async def disaster_export(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["role"] not in ["FASA SUPER ADMIN", "Admin"]:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user["username"],
+            user_role=current_user["role"],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "Disaster Recovery Export"}),
+        )
+        raise HTTPException(403, "Access Denied: Super Admin or Admin required.")
+
+    log_audit_event(
+        event_category="DISASTER_RECOVERY",
+        event_action="EXPORT_STARTED",
+        user_id=current_user["username"],
+        user_role=current_user["role"],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+    )
+
+    # Build the audit context to pass into the exporter.
+    # EXPORT_COMPLETED is written inside exporter.py after the archive is
+    # sealed on disk — the only reliable moment it is real.
+    audit_ctx = {
+        "user_id":     current_user["username"],
+        "user_role":   current_user["role"],
+        "ip_address":  request.client.host if request.client else None,
+        "device_info": request.headers.get("User-Agent"),
+    }
+
+    # Delegate entirely to the exporter — it returns a StreamingResponse
+    return await export_snapshot(audit_context=audit_ctx)
+
+
+@app.post(
+    "/disaster/import",
+    summary="Import and restore from a system snapshot",
+    description=(
+        "Accepts a .tar.gz produced by /disaster/export. "
+        "Locks the system during restore, validates the archive, "
+        "creates rollback backups, then restores all three pillars. "
+        "A server restart is required afterward to reload the RAG engine. "
+        "Super Admin only."
+    ),
+    tags=["Disaster Recovery"],
+)
+async def disaster_import(
+    request: Request,
+    file: UploadFile = File(..., description="A .tar.gz FASA snapshot archive."),
+    justification: str = Form(default="System Restoration"),
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["role"] not in ["FASA SUPER ADMIN", "Admin"]:
+        log_audit_event(
+            event_category="SECURITY",
+            event_action="UNAUTHORIZED_ACCESS_ATTEMPT",
+            user_id=current_user["username"],
+            user_role=current_user["role"],
+            ip_address=request.client.host if request.client else None,
+            device_info=request.headers.get("User-Agent"),
+            details=json.dumps({"endpoint": "Disaster Recovery Import"}),
+        )
+        raise HTTPException(403, "Access Denied: Super Admin or Admin required.")
+
+    log_audit_event(
+        event_category="DISASTER_RECOVERY",
+        event_action="IMPORT_STARTED",
+        user_id=current_user["username"],
+        user_role=current_user["role"],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        justification=justification,
+        details=json.dumps({"filename": file.filename}),
+    )
+
+    # Build the audit context to pass into the importer.
+    # IMPORT_COMPLETED is written inside importer.py directly after the
+    # atomic SQLite swap — into the **new** database — before the lock
+    # releases. IMPORT_FAILED is written in the exception handlers.
+    # Neither event is logged here because main.py never has the right timing.
+    audit_ctx = {
+        "user_id":     current_user["username"],
+        "user_role":   current_user["role"],
+        "ip_address":  request.client.host if request.client else None,
+        "device_info": request.headers.get("User-Agent"),
+        "justification": justification,
+    }
+
+    # Delegate entirely to the importer
+    return await import_snapshot(file=file, rag_engine_ref=rag_engine_ref, audit_context=audit_ctx)
