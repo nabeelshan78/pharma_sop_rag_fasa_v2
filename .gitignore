@@ -2,6 +2,8 @@ __pycache__
 *.pyc
 .env
 venv/
+/.venv/
+.venv/
 node_modules/
 dist/
 .DS_Store
@@ -25,3 +27,6 @@ data/
 *.pdf
 *.docx
 FASA_Secure_Delivery_Lightweight/
+
+# Client technical explanation of the fixes (generator script + generated Word file; delivered separately)
+documentation/fix_report/

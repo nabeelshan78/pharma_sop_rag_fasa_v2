@@ -23,7 +23,7 @@ import re
 import string
 import os
 import datetime
-from src.utils.cleaner import clean_llm_response
+from src.utils.cleaner import clean_llm_response, clean_section_title
 
 # class PreRerankDebugDumper(BaseNodePostprocessor):
 #     def _postprocess_nodes(
@@ -638,7 +638,9 @@ class FASAEngine:
                         "sop_title": meta.get("sop_title", "Unknown SOP"),
                         "version": meta.get("version_number", "N/A"),
                         "section_id": meta.get("section_id", "N/A"),
-                        "section_title": meta.get("section_title", "Unknown Section"),
+                        # Display only: remove table-of-contents leader lines ("R ____ 23" -> "R 23") from
+                        # the section name shown in the citation popup. Titles without one are unchanged.
+                        "section_title": clean_section_title(meta.get("section_title", "Unknown Section")) or "Unknown Section",
                         "pages": meta.get("pages", "?"),
                         "original_filename": meta.get("original_filename", meta.get("file_name", "N/A")),
                         "sop_id": meta.get("sop_id", "N/A"),

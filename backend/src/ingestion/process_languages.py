@@ -16,6 +16,8 @@ from .chunker import (
     SOPSemanticChunkerSpanish
 )
 from src.config import CFG
+# Symptom-triggered fallback ("repair mode"). Its helpers make exactly the original calls when repair mode is off.
+from . import structure_repair as _repair
 
 # Centralized Tesseract path resolution (supports Docker, custom installs, Windows default)
 _tesseract_path = CFG.resolve_tesseract_cmd()
@@ -146,36 +148,42 @@ class BaseSOPProcessor:
             "ingestion_date": sop_meta.get("ingestion_date", "unknown")
         }
 
+        excluded_embed_keys = [
+            "parent_context",
+            "chunk_id",
+            "chunk_type",
+            "section_id",
+            "level",
+            "pages",
+            "file_name",
+            "document_number",
+            "version_number",
+            "status",
+            "language",
+            "ingestion_date",
+            "sop_title",
+            "section_title"
+        ]
+        if _repair.is_repair_mode():
+            # Traceability: this document was structured by the repair-mode fallback (never embedded)
+            node_metadata["structure_repair"] = "applied"
+            excluded_embed_keys.append("structure_repair")
+
         # 2. Build the node with surgical exclusion lists
         node = TextNode(
             text=search_document,
             metadata=node_metadata,
-            
+
             # --- LLM GATEKEEPER ---
-            # Hide ALL metadata from the LLM. 
+            # Hide ALL metadata from the LLM.
             # Our custom `ParentContextRestorer` handles the LLM injection manually.
             excluded_llm_metadata_keys=list(node_metadata.keys()),
-            
+
             # --- EMBEDDING GATEKEEPER ---
-            # Purge noise from the vector math. 
-            # Notice we deliberately DO NOT exclude 'sop_title' and 'section_title', 
+            # Purge noise from the vector math.
+            # Notice we deliberately DO NOT exclude 'sop_title' and 'section_title',
             # so the embedding model uses them as semantic anchors for better retrieval.
-            excluded_embed_metadata_keys=[
-                "parent_context", 
-                "chunk_id", 
-                "chunk_type", 
-                "section_id",
-                "level", 
-                "pages", 
-                "file_name", 
-                "document_number", 
-                "version_number", 
-                "status", 
-                "language", 
-                "ingestion_date",
-                "sop_title",      
-                "section_title"   
-            ]
+            excluded_embed_metadata_keys=excluded_embed_keys
         )
         
         page_nodes.append(node)
@@ -403,7 +411,7 @@ class BaseSOPProcessor:
         elements = []
         
         # 1. Grab all tables and normalize their bounding boxes
-        for table in safe_page.find_tables():
+        for table in _repair.find_tables(safe_page):
             elements.append({'type': 'table', 'bbox': table.bbox, 'obj': table})
             
         for img in safe_page.images:
@@ -455,7 +463,7 @@ class BaseSOPProcessor:
             # A. Extract standard text ABOVE the current element
             if e_top > current_y:
                 text_slice = safe_page.crop((0, current_y, width, e_top))
-                text_above = text_slice.extract_text(y_tolerance=1.5)
+                text_above = _repair.extract_text(text_slice)
                 if text_above:
                     page_content_blocks.append(text_above.strip())
             
@@ -492,7 +500,7 @@ class BaseSOPProcessor:
         # 5. Extract remaining standard text BELOW the final element
         if current_y < usable_bottom:
             text_slice = safe_page.crop((0, current_y + 0.1, width, usable_bottom))
-            text_below = text_slice.extract_text(y_tolerance=1.5)
+            text_below = _repair.extract_text(text_slice)
             if text_below:
                 page_content_blocks.append(text_below.strip())
 
@@ -587,6 +595,44 @@ class BaseSOPProcessor:
     def process_pages(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")) -> List[TextNode]:
         """
         Executes spatial bounding, noise scrubbing, and semantic chunking natively in memory.
+
+        SYMPTOM-TRIGGERED FALLBACK (structure_repair.py):
+          1. The document is processed with the standard pipeline, exactly as before.
+          2. If that result shows NO known structure-failure symptom, it is returned as is.
+          3. Only if symptoms are found, the document is processed again in repair mode,
+             and the repaired result is used ONLY if it is structurally better
+             (fewer symptoms and no fewer sections). Otherwise the standard result is kept.
+        """
+        page_nodes, page_dict, strategy, section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+
+        if _repair.is_repair_mode():
+            return page_nodes
+
+        symptoms = _repair.count_structure_symptoms(page_dict)
+        if not symptoms["total"]:
+            return page_nodes
+
+        print(f"      [Repair] Structure symptoms found {symptoms} -> re-processing this document in repair mode...")
+        try:
+            with _repair.repair_mode():
+                r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+            r_symptoms = _repair.count_structure_symptoms(r_page_dict)
+            if r_nodes and r_symptoms["total"] < symptoms["total"] and r_section_count >= section_count:
+                print(
+                    f"      [Repair] ✅ Using repaired structure: {strategy} -> {r_strategy}, "
+                    f"sections {section_count} -> {r_section_count}, symptoms {symptoms['total']} -> {r_symptoms['total']}"
+                )
+                return r_nodes
+            print(f"      [Repair] Repaired result is not better (symptoms {r_symptoms['total']}, sections {r_section_count}) -> keeping the standard result.")
+        except Exception as e:
+            print(f"      [Repair] Repair mode failed ({e}) -> keeping the standard result.")
+        return page_nodes
+
+    def _process_pages_impl(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")):
+        """
+        The standard page processing (unchanged logic). Returns
+        (page_nodes, page_dict, routing strategy, number of distinct sections).
+        In repair mode only, the repair helpers in structure_repair.py take effect.
         """
         file_name = os.path.basename(pdf_path)
         page_nodes = []
@@ -626,8 +672,8 @@ class BaseSOPProcessor:
                     page_text = self._process_page_with_images(safe_page, width, usable_top, usable_bottom)
                 else:
                     # Standard extraction (Tables and Text only)
-                    found_tables = safe_page.find_tables()
-                    found_tables.sort(key=lambda t: t.bbox[1]) 
+                    found_tables = _repair.find_tables(safe_page)
+                    found_tables.sort(key=lambda t: t.bbox[1])
 
                     page_content_blocks = []
                     current_y = usable_top
@@ -636,10 +682,10 @@ class BaseSOPProcessor:
                         t_x0, t_top, t_x1, t_bottom = table.bbox
                         if t_top > current_y:
                             text_slice = page.crop((0, current_y, width, t_top))
-                            text_above = text_slice.extract_text(y_tolerance=1.5)
+                            text_above = _repair.extract_text(text_slice)
                             if text_above:
                                 page_content_blocks.append(text_above.strip())
-                                
+
                         table_data = table.extract()
                         md_table = self.format_table_to_markdown(table_data)
                         page_content_blocks.append("\n" + md_table + "\n")
@@ -647,7 +693,7 @@ class BaseSOPProcessor:
 
                     if current_y < usable_bottom:
                         text_slice = page.crop((0, current_y + 0.1, width, usable_bottom))
-                        text_below = text_slice.extract_text(y_tolerance=1.5)
+                        text_below = _repair.extract_text(text_slice)
                         if text_below:
                             page_content_blocks.append(text_below.strip())
 
@@ -671,6 +717,12 @@ class BaseSOPProcessor:
                     
                 page_text_lower = page_text.lower()
                 lines = page_text_lower.split('\n')
+
+                # REPAIR MODE ONLY: a contents page the language rules did not recognise
+                # (e.g. titled "SOMMARIO"): numbered entries ending with leader dots + page number.
+                if _repair.is_repair_mode() and _repair.looks_like_toc_page(page_text):
+                    print(f"      [Repair] Dropped Page {page_num}: Contents page")
+                    continue
 
                 # Semantic Drops (TOC & Signatures) routed to subclass implementations
                 if self._should_drop_page_semantics(page_num, page_text_lower, lines):
@@ -716,7 +768,8 @@ class BaseSOPProcessor:
         for chunk in structured_chunks:
             self._create_and_append_node(page_nodes, chunk, file_name, sop_meta)
 
-        return page_nodes
+        section_count = len({chunk.get("section_id") for chunk in structured_chunks})
+        return page_nodes, page_dict, routing.strategy, section_count
 
 
 # =========================================================================

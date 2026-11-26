@@ -263,6 +263,16 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
 
                     if audit_context:
                         from src.audit.logger import log_audit_event
+                        indexed_details = {
+                            "doc_number": extracted_doc_num,
+                            "title": extracted_title,
+                            "version_parsed": extracted_version,
+                            "sop_id": sop_id,
+                            "status": "PendingReview"
+                        }
+                        # Traceability: recorded only for documents structured by the repair-mode fallback
+                        if nodes[0].metadata.get("structure_repair"):
+                            indexed_details["structure_repair"] = nodes[0].metadata["structure_repair"]
                         log_audit_event(
                             event_category="INGESTION",
                             event_action="SOP_INDEXED",
@@ -270,13 +280,7 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                             user_role=audit_context.get("user_role"),
                             ip_address=audit_context.get("ip_address"),
                             device_info=audit_context.get("device_info"),
-                            details={
-                                "doc_number": extracted_doc_num, 
-                                "title": extracted_title, 
-                                "version_parsed": extracted_version,
-                                "sop_id": sop_id,
-                                "status": "PendingReview"
-                            }
+                            details=indexed_details
                         )
 
                     update_ui_status(base_percent + file_weight, f"Saved ({current_step}/{total_files}): {original_filename}")

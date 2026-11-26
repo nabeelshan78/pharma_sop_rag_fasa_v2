@@ -1,5 +1,6 @@
 from typing import List, Dict, Set, Optional, Any, Union
 import re
+from .structure_repair import is_repair_mode, PARENT_WINDOW_THRESHOLD_WORDS, PARENT_WINDOW_OPENING_WORDS
 
 class BaseSOPSemanticChunker:
     """
@@ -323,6 +324,22 @@ class BaseSOPSemanticChunker:
             # Start the floor at the very first page of the parent chunk
             last_known_page = sorted_parent_pages[0] if sorted_parent_pages else None
 
+            # --- REPAIR MODE ONLY (structure_repair.py) ---
+            repair = is_repair_mode()
+            # (a) Exact page of every word, from the page recorded for each content line
+            word_pages = None
+            if repair and chunk.get("line_pages"):
+                content_lines = chunk["content"].split("\n")
+                if len(content_lines) == len(chunk["line_pages"]):
+                    word_pages = []
+                    for content_line, line_page in zip(content_lines, chunk["line_pages"]):
+                        word_pages.extend([line_page] * len(content_line.split()))
+                    if len(word_pages) != total_words:
+                        word_pages = None
+            # (b) Oversized section: focused parent context per child (opening + the child itself)
+            windowed = repair and total_words > PARENT_WINDOW_THRESHOLD_WORDS
+            word_spans = [m.span() for m in re.finditer(r"\S+", chunk["content"])] if windowed else None
+
             # Execute the split for the Children
             for i in range(n_splits):
                 start_idx = i * base_size
@@ -340,8 +357,28 @@ class BaseSOPSemanticChunker:
                 child_chunk["chunk_id"] = f"{chunk['section_id']}-child-{i+1}"
                 child_chunk["chunk_type"] = "child"
                 child_chunk["content"] = child_text
-                child_chunk["parent_context"] = chunk["content"] 
-                
+                child_chunk["parent_context"] = chunk["content"]
+
+                if windowed and word_spans and len(word_spans) == total_words and end_idx > start_idx:
+                    # Repair mode: the section opening (introduction / table header rows) plus this
+                    # child, with the original line breaks, instead of the entire oversized section.
+                    # "child_window" makes the retriever keep each such child as its own source.
+                    content = chunk["content"]
+                    child_end = word_spans[end_idx - 1][1]
+                    if start_idx <= PARENT_WINDOW_OPENING_WORDS:
+                        window_text = content[:child_end]
+                    else:
+                        opening_end = word_spans[PARENT_WINDOW_OPENING_WORDS - 1][1]
+                        window_text = content[:opening_end] + "\n[...]\n" + content[word_spans[start_idx][0]:child_end]
+                    child_chunk["parent_context"] = window_text
+                    child_chunk["chunk_type"] = "child_window"
+
+                if word_pages is not None:
+                    # Repair mode: exact pages of this child's words
+                    child_chunk["pages"] = sorted(set(word_pages[start_idx:end_idx])) or sorted_parent_pages
+                    split_chunks.append(child_chunk)
+                    continue
+
                 # --- 🚀 NEW: THE INJECTION POINT WITH MEMORY ---
                 if len(sorted_parent_pages) > 1:
                     # Pass the last_known_page as the min_page floor
@@ -507,11 +544,16 @@ class BaseSOPSemanticChunker:
                                 "content": [inline_content] if inline_content else [],
                                 "pages": {int(page_num_str)}
                             }
+                            if is_repair_mode():
+                                # Repair mode: remember the page of every content line (exact child page numbers)
+                                current_chunk["line_pages"] = [int(page_num_str)] if inline_content else []
                             continue # Move to next line
 
                 # 3. Body Content (Appends standard text AND rejected false-positive headers)
                 current_chunk["content"].append(line)
                 current_chunk["pages"].add(int(page_num_str))
+                if is_repair_mode():
+                    current_chunk.setdefault("line_pages", []).append(int(page_num_str))
         
         # Append the final chunk after the loop finishes
         if current_chunk["content"] or current_chunk["section_id"] != "0":
