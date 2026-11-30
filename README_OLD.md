@@ -578,3 +578,63 @@ A browser window will automatically open (usually at http://localhost:8501).
 Wait for the "Booting FASA Neural Core..." message to finish.
 
 Type your query into the chat box. -->
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+===
+
+
+I created FIXES_LOG.md in the project root with Fix 1 written up in full. It stays out of git (it's in .gitignore), and I also added it to the skip list in zip_project.py, so it won't go to the client. I checked both. From now on I'll add an entry there after every fix.
+
+How to run it again
+
+Open Docker Desktop first and wait for "Engine running". Then use 3 terminals:
+
+Terminal 1: Qdrant (project root)
+cd C:\Users\nabee\old_laptop_D\Fvr\Orders\Dotter\pharma_sop_rag_fasa
+docker compose up qdrant -d
+The $env:Path += ... line is only needed if docker isn't recognised. That happens when VS Code was open before Docker was installed; restarting VS Code fixes it for good. Your data stays in the Docker volume between runs.
+
+Terminal 2: Backend
+cd C:\Users\nabee\old_laptop_D\Fvr\Orders\Dotter\pharma_sop_rag_fasa\backend
+.\venv\Scripts\Activate.ps1
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+Make sure your RunPod pod is running first, then wait for "FASA Engine is ONLINE & READY".
+
+Terminal 3: Frontend
+cd C:\Users\nabee\old_laptop_D\Fvr\Orders\Dotter\pharma_sop_rag_fasa\frontend
+npm run dev
+Then open http://localhost:3000.
+
+To stop: press Ctrl+C in terminals 2 and 3, then run docker compose stop qdrant (as you did).
+
+
+
+
+
+
+==
+
+No, deleting only the database file isn't enough. Three things hold data:
+
+1. SQLite database (users, documents, audit trail): delete data\fasa_system.db. Stop the backend first with Ctrl+C.
+2. Uploaded PDFs: delete everything inside data\raw_sops\, including ingest_status.json.
+3. Qdrant vectors: in the project root, run:
+docker compose down -v
+docker compose up qdrant -d
+   This deletes the Qdrant data volume and starts a fresh, empty Qdrant. You don't need to remove anything in Docker Desktop by hand.
+
+Then start the backend again. It creates a new database and a new root / password123! account, with the forced password change at first login.
+
+Leave alone: backend\venv, frontend\node_modules, and the reranker cache in C:\Users\nabee\.cache\huggingface. Those are installs, not data.

@@ -30,3 +30,6 @@ FASA_Secure_Delivery_Lightweight/
 
 # Client technical explanation of the fixes (generator script + generated Word file; delivered separately)
 documentation/fix_report/
+
+# Internal running log of fixes (also excluded from the delivery zip in zip_project.py)
+FIXES_LOG.md

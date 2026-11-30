@@ -242,6 +242,48 @@ class PostRerankDebugDumper(BaseNodePostprocessor):
         return nodes
 
 
+def filter_nodes_by_registry_status(nodes: List[NodeWithScore]) -> List[NodeWithScore]:
+    """
+    SAFETY NET (SQLite registry = source of truth): keeps only chunks whose document is
+    'Active' in the SQLite registry. Qdrant already filters on its own status payload; this
+    second check guarantees the AI never reads a document that is Inactive, PendingReview or
+    deleted in the registry, even if the vector store ever disagrees with it (e.g. a failed
+    Qdrant update or an incomplete deletion).
+    Chunks without a sop_id cannot be checked and are kept (unchanged behaviour). If the
+    registry cannot be read, the nodes are returned unchanged (Qdrant's filter still applies).
+    """
+    if not nodes:
+        return nodes
+    sop_ids = {n.node.metadata.get("sop_id") for n in nodes if n.node.metadata.get("sop_id")}
+    if not sop_ids:
+        return nodes
+    try:
+        from src.auth.database import get_document_statuses
+        statuses = get_document_statuses(list(sop_ids))
+    except Exception as e:
+        print(f"[WARN] Registry status check skipped (registry unavailable): {e}")
+        return nodes
+
+    kept, dropped = [], set()
+    for n in nodes:
+        sop_id = n.node.metadata.get("sop_id")
+        if not sop_id or statuses.get(sop_id) == "Active":
+            kept.append(n)
+        else:
+            dropped.add(f"{sop_id}={statuses.get(sop_id, 'not in registry')}")
+    if dropped:
+        print(f"[WARN] Registry safety net: excluded chunks of non-active documents: {', '.join(sorted(dropped))}")
+    return kept
+
+
+class RegistryStatusFilter(BaseNodePostprocessor):
+    """Node postprocessor wrapper of filter_nodes_by_registry_status (runs before reranking)."""
+    def _postprocess_nodes(
+        self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
+    ) -> List[NodeWithScore]:
+        return filter_nodes_by_registry_status(nodes)
+
+
 class ParentContextRestorer(BaseNodePostprocessor):
     """
     1. Deduplicates semantically based on the TARGET PAYLOAD, preventing Parent Context Collision.
@@ -526,11 +568,11 @@ class FASAEngine:
         )
         
         # --- F. ASSEMBLE ---
-        # Order: Retrieve -> PreRerankDebugDumper -> Rerank -> PostRerankDebugDumper -> Restore/Deduplicate -> Synthesize
+        # Order: Retrieve -> Registry safety net (Active in SQLite only) -> Rerank -> PostRerankDebugDumper -> Restore/Deduplicate -> Synthesize
         return RetrieverQueryEngine(
             retriever=retriever,
             response_synthesizer=synth,
-            node_postprocessors=[reranker, PostRerankDebugDumper(), text_restorer]
+            node_postprocessors=[RegistryStatusFilter(), reranker, PostRerankDebugDumper(), text_restorer]
         )
 
     
@@ -621,50 +663,57 @@ class FASAEngine:
             raw_citations = list(dict.fromkeys(re.findall(r'\[Source (\d+)\]', final_answer)))
             
             new_index = 1
+            invalid_citations = []
             for old_id_str in raw_citations:
                 old_id_int = int(old_id_str)
-                
-                # Replace the old number with a UNIQUE TEMP placeholder to prevent double-overwriting
-                # (e.g., if we change 4 to 1, we don't want the next loop to change it again)
+
+                # INVALID CITATION (the LLM referenced a source that was not provided):
+                # remove it completely from the answer. It gets no number and no source entry,
+                # so it can never crash the answer or point at another document.
+                if not (1 <= old_id_int <= len(response.source_nodes)):
+                    final_answer = re.sub(rf'[ \t]*\[Source {old_id_str}\]', '', final_answer)
+                    invalid_citations.append(old_id_str)
+                    continue
+
+                # Valid citation: replace the old number with a UNIQUE TEMP placeholder to prevent
+                # double-overwriting (e.g., if we change 4 to 1, the next loop must not change it again)
                 final_answer = final_answer.replace(f'[Source {old_id_str}]', f'[__FASA_TEMP_{new_index}__]')
-                
-                # Safely extract the corresponding metadata from the retrieved nodes
-                if 1 <= old_id_int <= len(response.source_nodes):
-                    node_w_score = response.source_nodes[old_id_int - 1]
-                    meta = node_w_score.node.metadata
-                    
-                    source_info = {
-                        "doc_number": meta.get("doc_number", meta.get("document_number", "Unknown Doc")),
-                        "sop_title": meta.get("sop_title", "Unknown SOP"),
-                        "version": meta.get("version_number", "N/A"),
-                        "section_id": meta.get("section_id", "N/A"),
-                        # Display only: remove table-of-contents leader lines ("R ____ 23" -> "R 23") from
-                        # the section name shown in the citation popup. Titles without one are unchanged.
-                        "section_title": clean_section_title(meta.get("section_title", "Unknown Section")) or "Unknown Section",
-                        "pages": meta.get("pages", "?"),
-                        "original_filename": meta.get("original_filename", meta.get("file_name", "N/A")),
-                        "sop_id": meta.get("sop_id", "N/A"),
-                    }
-                    
-                    # --- JUST-IN-TIME METADATA SYNC ---
-                    # Cross-reference the SQL database to ensure citations display the latest UI edits.
-                    if source_info["sop_id"] != "N/A":
-                        try:
-                            sql_doc = get_document_by_sop_id(source_info["sop_id"])
-                            if sql_doc:
-                                # sql_doc tuple: (sop_id, original_filename, doc_number, title, version, status, ingested_at)
-                                if sql_doc[2]: source_info["doc_number"] = sql_doc[2]
-                                if sql_doc[3]: source_info["sop_title"] = sql_doc[3]
-                                if sql_doc[4]: source_info["version"] = sql_doc[4]
-                        except Exception as e:
-                            print(f"JIT Metadata Sync Failed for {source_info['sop_id']}: {e}")
-                else:
-                    # HALLUCINATION DETECTED: The LLM invented a source.
-                    # Delete it completely from the answer string (including any leading space)
-                    final_answer = re.sub(rf'\s*\[Source {old_id_str}\]', '', final_answer)
-                    
+
+                node_w_score = response.source_nodes[old_id_int - 1]
+                meta = node_w_score.node.metadata
+
+                source_info = {
+                    "doc_number": meta.get("doc_number", meta.get("document_number", "Unknown Doc")),
+                    "sop_title": meta.get("sop_title", "Unknown SOP"),
+                    "version": meta.get("version_number", "N/A"),
+                    "section_id": meta.get("section_id", "N/A"),
+                    # Display only: remove table-of-contents leader lines ("R ____ 23" -> "R 23") from
+                    # the section name shown in the citation popup. Titles without one are unchanged.
+                    "section_title": clean_section_title(meta.get("section_title", "Unknown Section")) or "Unknown Section",
+                    "pages": meta.get("pages", "?"),
+                    "original_filename": meta.get("original_filename", meta.get("file_name", "N/A")),
+                    "sop_id": meta.get("sop_id", "N/A"),
+                }
+
+                # --- JUST-IN-TIME METADATA SYNC ---
+                # Cross-reference the SQL database to ensure citations display the latest UI edits.
+                if source_info["sop_id"] != "N/A":
+                    try:
+                        sql_doc = get_document_by_sop_id(source_info["sop_id"])
+                        if sql_doc:
+                            # sql_doc tuple: (sop_id, original_filename, doc_number, title, version, status, ingested_at)
+                            if sql_doc[2]: source_info["doc_number"] = sql_doc[2]
+                            if sql_doc[3]: source_info["sop_title"] = sql_doc[3]
+                            if sql_doc[4]: source_info["version"] = sql_doc[4]
+                    except Exception as e:
+                        print(f"JIT Metadata Sync Failed for {source_info['sop_id']}: {e}")
+
                 sources.append(source_info)
                 new_index += 1
+
+            if invalid_citations:
+                print(f"[WARN] Removed {len(invalid_citations)} invalid citation(s) referencing non-existent sources: "
+                      f"{', '.join('[Source ' + c + ']' for c in invalid_citations)} (only {len(response.source_nodes)} source(s) were provided)")
 
             # STEP C: CLEANUP PLACEHOLDERS
             # Swap the temporary markers back to the clean, sequenced [Source X]
@@ -837,7 +886,9 @@ class FASAEngine:
             # Add Nomic prefix just in case hybrid needs it
             search_payload = f"search_query: {' '.join(safe_terms)}"
             candidate_nodes = broad_retriever.retrieve(search_payload)
-            
+            # Registry safety net: only documents that are Active in the SQLite registry
+            candidate_nodes = filter_nodes_by_registry_status(candidate_nodes)
+
             sop_grouping = {}
             
             # 🔥 FIX 1: Track seen parent contexts to prevent Snippet Echoes

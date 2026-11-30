@@ -48,7 +48,23 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-    
+
+    # FIRST-LOGIN PASSWORD CHANGE: a Super Admin whose initial (default) password has
+    # not been changed yet cannot use the system — not even with a token issued before
+    # this rule applied (e.g. a session still open from before an update).
+    if role == "FASA SUPER ADMIN":
+        try:
+            from src.auth.database import get_user  # local import: database imports this module
+            record = get_user(username)
+        except Exception:
+            record = None
+        if record and len(record) > 8 and record[8] == 1:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="The initial Super Admin password must be changed before the system can be used. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     # Calculate permissions based on role
     grants = ROLE_DEFINITIONS.get(role, [])
     

@@ -2,8 +2,8 @@
 # src/auth/database.py
 import sqlite3
 import os
-from datetime import datetime
-from .security import hash_password
+from datetime import datetime, timezone
+from .security import hash_password, verify_password
 from src.config import CFG
 
 DB_PATH = CFG.DB_PATH
@@ -127,14 +127,30 @@ def init_db(root_password=None):
     ''')
     
     # 3. Create Root User if not exists
-    c.execute("SELECT * FROM users WHERE username = 'root'")
-    if not c.fetchone():
+    # FIRST-LOGIN PASSWORD CHANGE: root is created with the default password and
+    # force_password_reset = 1, so the first sign-in only opens the change-password
+    # screen. Nobody can use the Super Admin until their own password is set; setting
+    # it (update_password) clears the flag, so later sign-ins are never forced again.
+    c.execute("SELECT password_hash, force_password_reset FROM users WHERE username = ?", (root_username,))
+    root_row = c.fetchone()
+    if not root_row:
         hashed = hash_password(root_password)
         c.execute(
-            "INSERT INTO users (username, password_hash, role, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
-            (root_username, hashed, "FASA SUPER ADMIN", str(datetime.now()), "SYSTEM")
+            "INSERT INTO users (username, password_hash, role, created_at, created_by, force_password_reset) VALUES (?, ?, ?, ?, ?, ?)",
+            (root_username, hashed, "FASA SUPER ADMIN", datetime.now(timezone.utc).isoformat(), "SYSTEM", 1)
         )
-        print(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> Created SUPER ADMIN account.")
+        print(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> Created SUPER ADMIN account (password change required at first login).")
+    elif not root_row[1]:
+        # Existing installations (root created before this rule): if root still has the
+        # default password, require the change too. A root whose password was already
+        # changed does not match the default and is left untouched.
+        try:
+            still_default = verify_password(HARDCODED_SUPER_ADMIN_PASSWORD, root_row[0])
+        except Exception:
+            still_default = False
+        if still_default:
+            c.execute("UPDATE users SET force_password_reset = 1 WHERE username = ?", (root_username,))
+            print(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> SUPER ADMIN still uses the default password: change required at next login.")
 
     # Local imports to prevent circular dependencies
     from src.rag.prompts import STRICT_QA_PROMPT_STR, REFINE_QA_PROMPT_STR, QUERY_REWRITE_PROMPT_STR
@@ -188,7 +204,7 @@ def create_user(username, password, role, created_by):
     try:
         c.execute(
             "INSERT INTO users (username, password_hash, role, created_at, created_by, password_last_changed, force_password_reset, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (username, hashed, role, str(datetime.now()), created_by, str(datetime.utcnow()), 0, 1)
+            (username, hashed, role, datetime.now(timezone.utc).isoformat(), created_by, str(datetime.utcnow()), 0, 1)
         )
         conn.commit()
         return True
@@ -325,6 +341,19 @@ def get_document_by_sop_id(sop_id):
     conn.close()
     return doc
 
+def get_document_statuses(sop_ids):
+    """Returns {sop_id: status} for the given sop_ids (ids missing from the registry are absent)."""
+    sop_ids = [s for s in dict.fromkeys(sop_ids or []) if s]
+    if not sop_ids:
+        return {}
+    conn = get_connection()
+    c = conn.cursor()
+    placeholders = ",".join("?" for _ in sop_ids)
+    c.execute(f"SELECT sop_id, status FROM documents WHERE sop_id IN ({placeholders})", sop_ids)
+    rows = c.fetchall()
+    conn.close()
+    return {sop_id: status for sop_id, status in rows}
+
 def get_document_by_details(doc_number, version):
     conn = get_connection()
     c = conn.cursor()
@@ -346,7 +375,7 @@ def update_document_metadata(sop_id, doc_number, title, version, status):
     c = conn.cursor()
     c.execute(
         "UPDATE documents SET doc_number = ?, title = ?, version = ?, status = ?, ingested_at = ? WHERE sop_id = ?",
-        (doc_number, title, version, status, datetime.utcnow().strftime("%Y-%m-%d"), sop_id)
+        (doc_number, title, version, status, datetime.now(timezone.utc).isoformat(), sop_id)
     )
     conn.commit()
     conn.close()

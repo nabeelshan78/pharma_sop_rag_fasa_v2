@@ -331,6 +331,102 @@ def sanitize_and_validate_username(username: str) -> str:
 
 from datetime import datetime, timedelta
 
+# --- FIRST-LOGIN PASSWORD CHANGE (Super Admin) ---
+# The Super Admin (root) is created with a known default password. It must be replaced
+# with the user's own password at the first sign-in: until then the login only opens the
+# change-password screen and no session is issued. Once changed, it is never forced again.
+INITIAL_PASSWORD_CHANGE_REQUIRED = "INITIAL_PASSWORD_CHANGE_REQUIRED"
+
+def _initial_password_change_pending(user) -> bool:
+    """
+    True if this user is a Super Admin who has not yet replaced the initial password:
+    the account is flagged for it (set when root is created), or it still uses the
+    default password (e.g. a database restored from an older snapshot).
+    """
+    if not user or user[2] != "FASA SUPER ADMIN":
+        return False
+    if len(user) > 8 and user[8] == 1:
+        return True
+    from src.auth.database import HARDCODED_SUPER_ADMIN_PASSWORD
+    try:
+        return verify_password(HARDCODED_SUPER_ADMIN_PASSWORD, user[1])
+    except Exception:
+        return False
+
+def _complete_initial_password_change(request: Request, payload: "ResetPasswordRequest", user):
+    """
+    Replaces the Super Admin's initial password. The current password must be given
+    and is verified here (it is the proof of identity — there is no session yet).
+    Clearing the flag (update_password) means later sign-ins are never forced again.
+    A locked account stays locked (unlocking is a separate, manual action); while it is
+    locked, only the emergency override key is accepted as proof, exactly as at login.
+    """
+    from src.auth.database import (
+        HARDCODED_SUPER_ADMIN_PASSWORD, HARDCODED_SUPER_ADMIN_UNLOCK_KEY,
+        update_password, increment_failed_attempts, update_user_lock_status, reset_failed_attempts
+    )
+    from src.auth.security import hash_password
+
+    ip_address = request.client.host if request.client else None
+    device_info = request.headers.get("User-Agent")
+    is_locked = len(user) > 5 and user[5] == 1
+
+    if payload.new_password in (HARDCODED_SUPER_ADMIN_PASSWORD, HARDCODED_SUPER_ADMIN_UNLOCK_KEY):
+        raise HTTPException(status_code=400, detail="The new password cannot be the default password. Please choose your own password.")
+
+    if is_locked:
+        proof_ok = bool(payload.old_password) and payload.old_password == HARDCODED_SUPER_ADMIN_UNLOCK_KEY
+    else:
+        proof_ok = bool(payload.old_password) and verify_password(payload.old_password, user[1])
+
+    if not proof_ok:
+        log_audit_event(
+            event_category="AUTH",
+            event_action="PASSWORD_CHANGE_FAILED",
+            user_id=user[0],
+            user_role=user[2],
+            ip_address=ip_address,
+            device_info=device_info,
+            details=json.dumps({"reason": "Invalid current password", "context": "First-login password change"})
+        )
+        if not is_locked:
+            # Same brute-force protection as the login form
+            increment_failed_attempts(user[0])
+            user_updated = get_user(user[0])
+            max_failed_logins = int(get_config("max_failed_logins") or 3)
+            if user_updated and user_updated[3] >= max_failed_logins:
+                update_user_lock_status(user[0], True, f"Blocked due to {max_failed_logins} failed password change attempts.")
+                log_audit_event(
+                    event_category="SECURITY",
+                    event_action="USER_LOCKED_OUT",
+                    user_id=user[0],
+                    user_role=user[2],
+                    ip_address=ip_address,
+                    device_info=device_info,
+                    details=json.dumps({"reason": "Max failed attempts exceeded during first-login password change"})
+                )
+        raise HTTPException(status_code=400, detail="Invalid current password")
+
+    update_password(user[0], hash_password(payload.new_password))  # also clears force_password_reset
+    if not is_locked:
+        reset_failed_attempts(user[0])
+
+    log_audit_event(
+        event_category="AUTH",
+        event_action="PASSWORD_CHANGED_INITIAL",
+        user_id=user[0],
+        user_role=user[2],
+        ip_address=ip_address,
+        device_info=device_info,
+        details=json.dumps({
+            "reason": "Mandatory first-login change of the default Super Admin password completed",
+            "account_locked": is_locked
+        })
+    )
+    # account_locked: the account is still locked; the Super Admin signs in with the
+    # emergency key and unlocks it in User Management (Super Admin self-unlock).
+    return {"status": "success", "account_locked": is_locked}
+
 # In backend/main.py
 
 @app.post("/auth/login", response_model=Token)
@@ -360,6 +456,12 @@ async def login_for_access_token(request: Request, form_data: LoginRequest):
                 device_info=request.headers.get("User-Agent"),
                 details=json.dumps({"message": "Super Admin logged in using emergency override key. Account remains locked until manually reset."})
             )
+            # The override key does not bypass the first-login password change.
+            if _initial_password_change_pending(user):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"type": INITIAL_PASSWORD_CHANGE_REQUIRED, "username": form_data.username}
+                )
         else:
             reason = user[6] if len(user) > 6 and user[6] else "Contact an Administrator."
             raise HTTPException(
@@ -412,6 +514,27 @@ async def login_for_access_token(request: Request, form_data: LoginRequest):
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+        # FIRST-LOGIN PASSWORD CHANGE (Super Admin): correct credentials, but the initial
+        # password has not been replaced yet -> no session; open the change-password screen.
+        if user[2] == "FASA SUPER ADMIN":
+            from src.auth.database import HARDCODED_SUPER_ADMIN_PASSWORD, reset_failed_attempts
+            flagged = len(user) > 8 and user[8] == 1
+            if flagged or form_data.password == HARDCODED_SUPER_ADMIN_PASSWORD:
+                reset_failed_attempts(form_data.username)  # the password itself was correct
+                log_audit_event(
+                    event_category="AUTH",
+                    event_action="INITIAL_PASSWORD_CHANGE_REQUIRED",
+                    user_id=user[0],
+                    user_role=user[2],
+                    ip_address=request.client.host if request.client else None,
+                    device_info=request.headers.get("User-Agent"),
+                    details=json.dumps({"reason": "First sign-in with the initial Super Admin password. No session issued until it is changed."})
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"type": INITIAL_PASSWORD_CHANGE_REQUIRED, "username": form_data.username}
+                )
+
         # Reactive Password Expiration check (TTL) ONLY if password was valid
         if not is_emergency_override and len(user) > 7 and user[7] and user[2] != "FASA SUPER ADMIN":
             password_last_changed_str = user[7]
@@ -457,9 +580,15 @@ async def login_for_access_token(request: Request, form_data: LoginRequest):
 @app.post("/auth/reset-password")
 async def reset_password(request: Request, payload: ResetPasswordRequest):
     validate_password_rules(payload.new_password)
+    payload.username = (payload.username or "").strip().lower()
     user = get_user(payload.username)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    # FIRST-LOGIN PASSWORD CHANGE (Super Admin): verified with the current password,
+    # handled separately (see _complete_initial_password_change).
+    if _initial_password_change_pending(user):
+        return _complete_initial_password_change(request, payload, user)
 
     if len(user) > 5 and user[5] == 1:
         raise HTTPException(
@@ -594,6 +723,10 @@ async def list_users(current_user: dict = Depends(get_current_user)):
     if "users:manage" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
     users = get_all_users()
+    # Super Admin accounts (root) are visible only to a Super Admin. Other administrators
+    # do not see them in User Management (they could not act on them anyway).
+    if current_user['role'] != 'FASA SUPER ADMIN':
+        users = [u for u in users if u[1] != 'FASA SUPER ADMIN']
     return [{"username": u[0], "role": u[1], "created_at": u[2], "created_by": u[3], "is_locked": bool(u[4]) if len(u) > 4 else False, "is_active": bool(u[5]) if len(u) > 5 else True} for u in users]
 
 class UserLockStatusUpdate(BaseModel):
@@ -655,14 +788,26 @@ async def change_user_lock_status(username: str, update: UserLockStatusUpdate, r
         )
         raise HTTPException(403, "Access Denied")
     
-    if current_user['username'] == username:
-        raise HTTPException(400, "Users cannot change their own lock status")
-    
     from src.auth.database import get_user, update_user_lock_status
     target_user = get_user(username)
+
+    # SUPER ADMIN SELF-UNLOCK: a locked Super Admin can only get in with the emergency
+    # override key, and nobody else can unlock a Super Admin. So a Super Admin may UNLOCK
+    # their own account (e-signed + justified, audited). Locking oneself, and any self
+    # change by other roles, stays forbidden.
+    is_self_unlock = (
+        current_user['username'] == username
+        and current_user['role'] == 'FASA SUPER ADMIN'
+        and not update.is_locked
+        and target_user is not None
+        and len(target_user) > 5 and target_user[5] == 1
+    )
+    if current_user['username'] == username and not is_self_unlock:
+        raise HTTPException(400, "Users cannot change their own lock status")
+
     if not target_user:
         raise HTTPException(404, "User not found")
-        
+
     if target_user[2] == 'FASA SUPER ADMIN' and current_user['role'] != 'FASA SUPER ADMIN':
         raise HTTPException(403, "System Protection: Only a FASA SUPER ADMIN can modify another Super Admin's lock status.")
         
@@ -682,7 +827,7 @@ async def change_user_lock_status(username: str, update: UserLockStatusUpdate, r
         previous_value=old_locked,
         new_value=new_locked,
         justification=update.justification,
-        details=json.dumps({"target_user": username})
+        details=json.dumps({"target_user": username, "self_unlock": True} if is_self_unlock else {"target_user": username})
     )
     return {"status": "updated", "is_locked": update.is_locked}
 
@@ -845,7 +990,8 @@ async def list_sops(current_user: dict = Depends(get_current_user)):
             "version": version if version else "---",
             "status": status, 
             "is_indexed": status != "Pending",
-            "ingestion_date": ingested_at.split()[0] if ingested_at else "-"
+            # UTC timestamp (older records: a UTC date only); the UI shows it as a local date
+            "ingestion_date": ingested_at if ingested_at else "-"
         })
     return result
 
@@ -869,8 +1015,6 @@ async def update_sop_status(request: Request, update: SopStatusUpdate, current_u
     # APPROVAL GATE: only approved documents (Active/Inactive) can be toggled.
     # A 'PendingReview' document becomes Active ONLY through the electronically
     # signed metadata approval (PUT /sops/metadata) — never through this switch.
-    # (Imported locally: this function imports the same name again further down,
-    #  which makes it a local variable for the whole function.)
     from src.auth.database import get_document_by_sop_id
     current_doc = get_document_by_sop_id(update.filename)
     if current_doc and current_doc[5] not in ("Active", "Inactive"):
@@ -904,71 +1048,68 @@ async def update_sop_status(request: Request, update: SopStatusUpdate, current_u
             active_desc = ", ".join(f"version {c[4]} ({c[1]})" for c in conflicts)
             raise HTTPException(409, f"Only one version of a document can be active. {current_doc[2]} {active_desc} is currently active — deactivate it first.")
 
-    engine = rag_engine_ref.get("engine")
-    if not engine:
-        raise HTTPException(503, "Neural Engine not ready")
+    if not current_doc:
+        raise HTTPException(404, "Document not found.")
 
-    from qdrant_client import models as rest_models
+    ip_address = request.client.host if request.client else None
+    device_info = request.headers.get("User-Agent")
+    previous_status = current_doc[5]
+    new_status = "Active" if update.active else "Inactive"
+    doc_details = {
+        "sop_id": current_doc[0],
+        "original_filename": current_doc[1],
+        "doc_number": current_doc[2],
+        "title": current_doc[3],
+        "version": current_doc[4]
+    }
 
-    try:
-        client = engine.index.vector_store.client
-        new_status = "Active" if update.active else "Inactive"
-        
-        # Update SQLite Document Registry
-        change_document_status(update.filename, new_status)
-        
-        # Filter to find all chunks for this sop_id in Qdrant
-        # Since pipeline.py saves metadata with sop_id, we filter by sop_id
-        scroll_filter = rest_models.Filter(
-            must=[rest_models.FieldCondition(key="sop_id", match=rest_models.MatchValue(value=update.filename))]
-        )
-        
-        # Update payload for all chunks in Qdrant
-        client.set_payload(
-            collection_name="fasa_sops", 
-            payload={"status": new_status}, 
-            points=scroll_filter
-        )
-        
-        from src.auth.database import get_document_by_sop_id
-        doc = get_document_by_sop_id(update.filename)
-        doc_details = None
-        if doc:
-            doc_details = {
-                "sop_id": doc[0],
-                "original_filename": doc[1],
-                "doc_number": doc[2],
-                "title": doc[3],
-                "version": doc[4]
-            }
-        else:
-            doc_details = {"sop_id": update.filename}
-        
-        log_audit_event(
-            event_category="SOP",
-            event_action="SOP_STATUS_CHANGED",
-            user_id=current_user['username'],
-            user_role=current_user['role'],
-            ip_address=request.client.host if request.client else None,
-            device_info=request.headers.get("User-Agent"),
-            previous_value="Active" if not update.active else "Inactive",
-            new_value=new_status,
-            details=json.dumps(doc_details),
-            justification=update.justification
-        )
-        
-        return {"status": "updated", "new_state": new_status}
-    except Exception as e:
+    def _log_failure(reason: str, extra: dict = None):
         log_audit_event(
             event_category="SOP",
             event_action="SOP_STATUS_CHANGE_FAILED",
             user_id=current_user['username'],
             user_role=current_user['role'],
-            ip_address=request.client.host if request.client else None,
-            device_info=request.headers.get("User-Agent"),
-            details=json.dumps({"reason": str(e), "filename": update.filename})
+            ip_address=ip_address,
+            device_info=device_info,
+            previous_value=previous_status,
+            new_value=new_status,
+            justification=update.justification,
+            details=json.dumps({"reason": reason, "filename": update.filename, **doc_details, **(extra or {})})
         )
-        raise HTTPException(500, f"Failed to update status: {str(e)}")
+
+    # CONSISTENCY BETWEEN THE TWO STORES (same order as the signed approval):
+    #   1. Vector store (Qdrant) FIRST — it is what the AI actually searches.
+    #      If it fails, NOTHING is changed (the registry keeps its current status).
+    #   2. Registry (SQLite) second. If that fails, the Qdrant change is reverted.
+    # So the two stores never disagree after this request, whatever fails.
+    # (_qdrant_set_sop_payload also works while the AI engine is offline.)
+    if not _qdrant_set_sop_payload(update.filename, {"status": new_status}):
+        _log_failure("Vector database could not be updated. No change was made.")
+        raise HTTPException(503, "The vector database could not be updated, so nothing was changed. Please try again.")
+
+    try:
+        change_document_status(update.filename, new_status)
+    except Exception as e:
+        reverted = _qdrant_set_sop_payload(update.filename, {"status": previous_status})
+        _log_failure(f"Registry update failed: {e}", {"vector_store_reverted": reverted})
+        if reverted:
+            raise HTTPException(500, "The status could not be saved, so nothing was changed. Please try again.")
+        raise HTTPException(500, "The status could not be saved and the vector database could not be restored. Please contact an administrator (see the audit trail).")
+
+    log_audit_event(
+        event_category="SOP",
+        event_action="SOP_STATUS_CHANGED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=ip_address,
+        device_info=device_info,
+        previous_value=previous_status,
+        new_value=new_status,
+        details=json.dumps(doc_details),
+        justification=update.justification
+    )
+
+    return {"status": "updated", "new_state": new_status}
 
 class MetadataUpdateItem(BaseModel):
     sop_id: str
@@ -1084,6 +1225,46 @@ def _qdrant_set_sop_payload(sop_id: str, fields: dict) -> bool:
 # versions of each other during approval.
 _UNKNOWN_DOC_NUMBERS = {"", "unknown", "unknown doc", "---", "-", "n/a", "na", "none", "null"}
 
+# --- MANDATORY METADATA FOR APPROVAL ---
+# Statuses whose metadata is reviewed/approved in the metadata window (Failed/Rejected are
+# only acknowledged there and never activated).
+_APPROVABLE_STATUSES = ("PendingReview", "Active", "Inactive")
+# Values that mean "not provided" (compared trimmed, case-insensitive).
+_PLACEHOLDER_METADATA = {
+    "", "unknown", "unknown doc", "unknown document", "unknown title", "unknown sop",
+    "untitled", "-", "--", "---", "n/a", "na", "n.a.", "none", "null", "tbd", "?"
+}
+
+def _metadata_problems(doc_number: str, title: str, version: str) -> list:
+    """
+    Returns what is wrong with the metadata of a document to be approved ([] = valid):
+      - document number: required, not a placeholder, at least one letter/digit, max 100 chars
+      - title: required, not a placeholder or blank/punctuation only, max 300 chars
+      - version: required, not a placeholder, must contain a number (version comparison —
+        which version is newer — depends on it), max 50 chars
+    """
+    problems = []
+    dn, t, v = (doc_number or "").strip(), (title or "").strip(), (version or "").strip()
+
+    if dn.lower() in _PLACEHOLDER_METADATA or not re.search(r"[A-Za-z0-9]", dn):
+        problems.append("document number is missing")
+    elif len(dn) > 100:
+        problems.append("document number is too long (max 100 characters)")
+
+    if t.lower() in _PLACEHOLDER_METADATA or not re.search(r"\w", t):
+        problems.append("document title is missing")
+    elif len(t) > 300:
+        problems.append("document title is too long (max 300 characters)")
+
+    if v.lower() in _PLACEHOLDER_METADATA:
+        problems.append("version is missing")
+    elif not re.search(r"\d", v):
+        problems.append("version must contain a number (e.g. 1.0, 02, Rev. 3)")
+    elif len(v) > 50:
+        problems.append("version is too long (max 50 characters)")
+
+    return problems
+
 def _doc_number_key(doc_number) -> str:
     """
     Identity of a document across its versions = its VERIFIED document number
@@ -1169,6 +1350,31 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
     if not justification:
         raise HTTPException(400, "A justification is required to sign the metadata review.")
 
+    # --- 0. MANDATORY METADATA (checked before anything is signed or changed) ---
+    # Values are trimmed. A document can only be approved with a real document number,
+    # title and version (see _metadata_problems). Already approved documents are checked
+    # only if their metadata is being changed. Failed/Rejected documents are only
+    # acknowledged here (never activated), so their metadata is neither checked nor changed.
+    from src.auth.database import get_all_documents as _get_all_documents
+    registry = {d[0]: d for d in _get_all_documents()}
+    invalid = []
+    for item in payload.updates:
+        item.doc_number = (item.doc_number or "").strip()
+        item.title = (item.title or "").strip()
+        item.version = (item.version or "").strip()
+        doc = registry.get(item.sop_id)
+        if not doc or doc[5] not in _APPROVABLE_STATUSES:
+            continue
+        if doc[5] != "PendingReview" and (
+            (doc[2] or "") == item.doc_number and (doc[3] or "") == item.title and (doc[4] or "") == item.version
+        ):
+            continue  # approved document, metadata unchanged
+        problems = _metadata_problems(item.doc_number, item.title, item.version)
+        if problems:
+            invalid.append(f"{doc[1]}: {'; '.join(problems)}")
+    if invalid:
+        raise HTTPException(400, "Please complete the required metadata before signing. Nothing was approved. " + " | ".join(invalid))
+
     # --- 1. VERIFY ELECTRONIC SIGNATURE ---
     signer = (payload.username or "").strip().lower()
     if signer != current_user['username']:
@@ -1244,6 +1450,18 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
         old_title = doc[3]
         old_version = doc[4]
         status = doc[5]
+
+        if status not in _APPROVABLE_STATUSES:
+            # Failed / Rejected: only acknowledged by this signature; metadata stays as stored
+            reviewed_docs.append({
+                "sop_id": item.sop_id,
+                "original_filename": doc[1],
+                "doc_number": old_doc_num,
+                "title": old_title,
+                "version": old_version,
+                "status_before": status
+            })
+            continue
 
         reviewed_docs.append({
             "sop_id": item.sop_id,
@@ -1725,6 +1943,68 @@ async def log_export_action(request: Request, payload: ExportAuditRequest, curre
 
 # ================= AUDIT TRAIL =================
 
+# ---------------------------------------------------------------------------
+# Audit trail time handling
+# ---------------------------------------------------------------------------
+# Audit records keep their stored UTC timestamp (it is part of the tamper-evident
+# hash chain). Filters and exports only CONVERT: the browser sends UTC bounds and
+# its own time zone, and the exports show each record in that local time as well.
+
+def _audit_utc_bound(value: Optional[str]) -> Optional[str]:
+    """Normalises a date filter bound to the stored format (UTC ISO-8601, +00:00).
+    A bound without a zone is taken as UTC (previous behavior). Unparseable values are
+    passed through unchanged."""
+    if not value:
+        return value
+    from datetime import timezone as _tz
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return value
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_tz.utc)
+    return dt.astimezone(_tz.utc).isoformat(timespec="microseconds")
+
+
+def _audit_viewer_timezone(tz_name: Optional[str], tz_offset: Optional[str]):
+    """The viewer's time zone for exports: the IANA zone (correct for every date,
+    including daylight saving), else the browser's current UTC offset, else UTC.
+    Returns (tzinfo, label)."""
+    from datetime import timezone as _tz
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo
+            return ZoneInfo(tz_name), tz_name
+        except Exception:
+            pass
+    if tz_offset is not None:
+        try:
+            minutes = int(tz_offset)
+            if abs(minutes) <= 14 * 60:
+                sign = "+" if minutes >= 0 else "-"
+                label = f"UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+                return _tz(timedelta(minutes=minutes)), label
+        except (TypeError, ValueError):
+            pass
+    return _tz.utc, "UTC"
+
+
+def _audit_local_time(timestamp_utc, tzinfo) -> str:
+    """'YYYY-MM-DD HH:MM:SS UTC+01:00' in the viewer's time zone."""
+    from datetime import timezone as _tz
+    try:
+        dt = datetime.fromisoformat(str(timestamp_utc).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_tz.utc)
+        local = dt.astimezone(tzinfo)
+        offset = local.utcoffset() or timedelta(0)
+        minutes = int(offset.total_seconds() // 60)
+        sign = "+" if minutes >= 0 else "-"
+        return f"{local.strftime('%Y-%m-%d %H:%M:%S')} UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+    except Exception:
+        return str(timestamp_utc or "")[:19]
+
+
 @app.get("/audit/logs")
 async def get_audit_logs(
     request: Request,
@@ -1746,10 +2026,10 @@ async def get_audit_logs(
     
     if date_from:
         query += " AND timestamp_utc >= ?"
-        params.append(date_from)
+        params.append(_audit_utc_bound(date_from))
     if date_to:
         query += " AND timestamp_utc <= ?"
-        params.append(date_to)
+        params.append(_audit_utc_bound(date_to))
     if user_id:
         query += " AND user_id LIKE ?"
         params.append(f"%{user_id}%")
@@ -1782,11 +2062,13 @@ async def get_audit_logs(
 
 @app.get("/audit/export/csv")
 async def export_audit_csv(
-    request: Request, 
+    request: Request,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     user_id: Optional[str] = None,
     event_category: Optional[str] = None,
+    tz: Optional[str] = None,
+    tz_offset: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
     if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
@@ -1809,10 +2091,10 @@ async def export_audit_csv(
     
     if date_from:
         query += " AND timestamp_utc >= ?"
-        params.append(date_from)
+        params.append(_audit_utc_bound(date_from))
     if date_to:
         query += " AND timestamp_utc <= ?"
-        params.append(date_to)
+        params.append(_audit_utc_bound(date_to))
     if user_id:
         query += " AND user_id LIKE ?"
         params.append(f"%{user_id}%")
@@ -1826,28 +2108,40 @@ async def export_audit_csv(
     rows = c.fetchall()
     conn.close()
     
+    # Every record keeps its stored UTC timestamp (column "timestamp_utc", part of the
+    # record hash); a "timestamp_local" column next to it shows the viewer's local time.
+    viewer_tz, viewer_tz_label = _audit_viewer_timezone(tz, tz_offset)
+    ts_index = columns.index("timestamp_utc") if "timestamp_utc" in columns else None
+
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(columns)
-    for row in rows:
-        writer.writerow(row)
-        
+    if ts_index is None:
+        writer.writerow(columns)
+        for row in rows:
+            writer.writerow(row)
+    else:
+        writer.writerow(columns[:ts_index + 1] + ["timestamp_local"] + columns[ts_index + 1:])
+        for row in rows:
+            row = list(row)
+            writer.writerow(row[:ts_index + 1] + [_audit_local_time(row[ts_index], viewer_tz)] + row[ts_index + 1:])
+
     writer.writerow([])
     writer.writerow(["--- EXPORT METADATA ---"])
-    
+    writer.writerow(["Time Zone:", f"timestamp_local = {viewer_tz_label}; timestamp_utc = stored record time (UTC)"])
+
     filters_applied = []
-    if date_from: filters_applied.append(f"Date From: {date_from}")
-    if date_to: filters_applied.append(f"Date To: {date_to}")
+    if date_from: filters_applied.append(f"Date From (UTC): {_audit_utc_bound(date_from)}")
+    if date_to: filters_applied.append(f"Date To (UTC): {_audit_utc_bound(date_to)}")
     if user_id: filters_applied.append(f"User ID: {user_id}")
     if event_category: filters_applied.append(f"Category: {event_category}")
-    
+
     if not filters_applied:
         writer.writerow(["Filters Applied:", "None (Full Export)"])
     else:
         writer.writerow(["Filters Applied:"])
         for f in filters_applied:
             writer.writerow(["", f])
-            
+
     output.seek(0)
     
     return StreamingResponse(
@@ -1863,11 +2157,13 @@ async def export_audit_pdf(
     date_to: Optional[str] = None,
     user_id: Optional[str] = None,
     event_category: Optional[str] = None,
+    tz: Optional[str] = None,
+    tz_offset: Optional[str] = None,
     current_user: dict = Depends(get_current_user)
 ):
     if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
         raise HTTPException(403, "Access Denied")
-        
+
     log_audit_event(
         event_category="AUDIT_ACCESS",
         event_action="EXPORT_PDF",
@@ -1885,10 +2181,10 @@ async def export_audit_pdf(
     
     if date_from:
         query += " AND timestamp_utc >= ?"
-        params.append(date_from)
+        params.append(_audit_utc_bound(date_from))
     if date_to:
         query += " AND timestamp_utc <= ?"
-        params.append(date_to)
+        params.append(_audit_utc_bound(date_to))
     if user_id:
         query += " AND user_id LIKE ?"
         params.append(f"%{user_id}%")
@@ -1912,16 +2208,25 @@ async def export_audit_pdf(
     elements.append(Paragraph("FASA Regulatory Audit Trail", styles['Title']))
     elements.append(Spacer(1, 12))
     
-    data = [["Timestamp (UTC)", "User ID", "Role", "Category", "Action", "Justification", "Record Hash"]]
+    # Timestamps in the viewer's local time (stored records stay in UTC).
+    viewer_tz, viewer_tz_label = _audit_viewer_timezone(tz, tz_offset)
+    # Paragraph() parses markup, so stored text must be escaped ("<" or "&" in a
+    # justification would otherwise break the export).
+    from xml.sax.saxutils import escape as _xml_escape
+
+    def _cell(value):
+        return Paragraph(_xml_escape(str(value)), normal_style)
+
+    data = [["Timestamp (Local)", "User ID", "Role", "Category", "Action", "Justification", "Record Hash"]]
     for row in rows:
         data.append([
-            Paragraph(str(row[0][:19]), normal_style), 
-            Paragraph(str(row[1] or "SYSTEM"), normal_style),
-            Paragraph(str(row[2] or ""), normal_style),
-            Paragraph(str(row[3] or ""), normal_style), 
-            Paragraph(str(row[4] or ""), normal_style), 
-            Paragraph(str(row[5] or ""), normal_style), 
-            Paragraph(str(row[6][:12] + "...") if row[6] else "", normal_style)
+            _cell(_audit_local_time(row[0], viewer_tz)),
+            _cell(row[1] or "SYSTEM"),
+            _cell(row[2] or ""),
+            _cell(row[3] or ""),
+            _cell(row[4] or ""),
+            _cell(row[5] or ""),
+            _cell(row[6][:12] + "..." if row[6] else "")
         ])
         
     t = Table(data, colWidths=[100, 80, 80, 100, 140, 150, 70])
@@ -1938,16 +2243,20 @@ async def export_audit_pdf(
     elements.append(t)
     
     filters_applied = []
-    if date_from: filters_applied.append(f"Date From: {date_from}")
-    if date_to: filters_applied.append(f"Date To: {date_to}")
+    if date_from: filters_applied.append(f"Date From (UTC): {_audit_utc_bound(date_from)}")
+    if date_to: filters_applied.append(f"Date To (UTC): {_audit_utc_bound(date_to)}")
     if user_id: filters_applied.append(f"User ID: {user_id}")
     if event_category: filters_applied.append(f"Category: {event_category}")
-    
-    metadata_html = "<b>Export Parameters & Filters Applied:</b><br/>"
+
+    metadata_html = (
+        f"<b>Time Zone:</b> timestamps shown in local time ({_xml_escape(viewer_tz_label)}); "
+        "records are stored in UTC.<br/><br/>"
+        "<b>Export Parameters &amp; Filters Applied:</b><br/>"
+    )
     if not filters_applied:
         metadata_html += "None (Full Export)"
     else:
-        metadata_html += "<br/>".join([f"• {f}" for f in filters_applied])
+        metadata_html += "<br/>".join([f"• {_xml_escape(f)}" for f in filters_applied])
         
     elements.append(Spacer(1, 24))
     elements.append(Paragraph(metadata_html, styles['Normal']))

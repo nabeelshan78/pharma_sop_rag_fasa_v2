@@ -25,6 +25,30 @@ const STATUS_TAGS = {
   Rejected: { label: 'Rejected — duplicate version (will not be activated)', cls: 'bg-yellow-500/10 text-yellow-300 border-yellow-500/30' },
   Failed: { label: 'Failed processing (will not be activated)', cls: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
 };
+// MANDATORY METADATA — mirrors the backend check in PUT /sops/metadata (_metadata_problems).
+// The backend is authoritative; this only shows problems early and blocks signing.
+const APPROVABLE_STATUSES = ['PendingReview', 'Active', 'Inactive']; // Failed/Rejected are only acknowledged
+const PLACEHOLDER_VALUES = new Set([
+  '', 'unknown', 'unknown doc', 'unknown document', 'unknown title', 'unknown sop',
+  'untitled', '-', '--', '---', 'n/a', 'na', 'n.a.', 'none', 'null', 'tbd', '?'
+]);
+const fieldValue = (row, primary, fallback) => String(row[primary] ?? row[fallback] ?? '');
+
+const metadataProblems = (row) => {
+  const dn = fieldValue(row, 'document_number', 'doc_number').trim();
+  const t = fieldValue(row, 'document_title', 'title').trim();
+  const v = fieldValue(row, 'version_number', 'version').trim();
+  const problems = {};
+  if (PLACEHOLDER_VALUES.has(dn.toLowerCase()) || !/[A-Za-z0-9]/.test(dn)) problems.doc_number = 'Document number is required';
+  else if (dn.length > 100) problems.doc_number = 'Max 100 characters';
+  if (PLACEHOLDER_VALUES.has(t.toLowerCase()) || !/[\p{L}\p{N}_]/u.test(t)) problems.title = 'Document title is required';
+  else if (t.length > 300) problems.title = 'Max 300 characters';
+  if (PLACEHOLDER_VALUES.has(v.toLowerCase())) problems.version = 'Version is required';
+  else if (!/\d/.test(v)) problems.version = 'Must contain a number';
+  else if (v.length > 50) problems.version = 'Max 50 characters';
+  return problems;
+};
+
 const MetadataEditModal = ({ open, sops, onFinalized }) => {
   const [formData, setFormData] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -46,16 +70,38 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
     setFormData(newData);
   };
 
+  const isApprovable = (row) => APPROVABLE_STATUSES.includes(row.status);
+
+  // A row must have valid metadata if it is being approved (PendingReview), or if it is an
+  // already approved document whose metadata was changed. Failed/Rejected rows are read-only.
+  const rowNeedsCheck = (row, idx) => {
+    if (!isApprovable(row)) return false;
+    if (row.status === 'PendingReview') return true;
+    const orig = (sops && sops[idx]) || {};
+    return ['document_number', 'document_title', 'version_number'].some(
+      k => String(row[k] ?? '').trim() !== String(orig[k] ?? '')
+    );
+  };
+
+  const problemsByRow = formData.map((row, idx) => (rowNeedsCheck(row, idx) ? metadataProblems(row) : {}));
+  const invalidCount = problemsByRow.filter(p => Object.keys(p).length > 0).length;
+
+  // Values exactly as entered (trimmed). No placeholder values are invented: missing
+  // metadata must be filled in by the reviewer (the backend rejects it otherwise).
   const buildUpdates = () => formData.map(f => ({
     sop_id: f.sop_id,
-    doc_number: f.document_number || f.doc_number || "Unknown",
-    title: f.document_title || f.title || "Unknown",
-    version: String(f.version_number || f.version || "1.0")
+    doc_number: fieldValue(f, 'document_number', 'doc_number').trim(),
+    title: fieldValue(f, 'document_title', 'title').trim(),
+    version: fieldValue(f, 'version_number', 'version').trim()
   }));
 
   // Opens the electronic signature dialog on top of this window (this window stays open).
   const handleRequestSignature = () => {
     if (saving) return;
+    if (invalidCount > 0) {
+      toast.error("Please fill in the highlighted metadata fields before signing.");
+      return;
+    }
     setSignOpen(true);
   };
 
@@ -110,8 +156,12 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
             {/* Body Form */}
             <div className="flex-1 overflow-y-auto p-8 custom-scrollbar">
               <div className="space-y-6">
-                {formData.map((row, idx) => (
-                  <div key={idx} className="bg-[#151A28] border border-slate-800 rounded-2xl p-6 shadow-inner hover:border-slate-700 transition-colors">
+                {formData.map((row, idx) => {
+                  const problems = problemsByRow[idx] || {};
+                  const readOnly = saving || !isApprovable(row);
+                  const inputCls = (hasError) => `w-full bg-[#1C2333] border rounded-xl px-4 py-3 text-slate-200 text-sm focus:ring-[3px] outline-none transition-all placeholder:text-slate-600 disabled:opacity-60 ${hasError ? 'border-rose-500 focus:ring-rose-500/30 focus:border-rose-500' : 'border-slate-700 focus:ring-indigo-500/30 focus:border-indigo-500'}`;
+                  return (
+                  <div key={idx} className={`bg-[#151A28] border rounded-2xl p-6 shadow-inner transition-colors ${Object.keys(problems).length ? 'border-rose-500/50' : 'border-slate-800 hover:border-slate-700'}`}>
                     <div className="flex items-center gap-3 mb-5 pb-4 border-b border-slate-800/60">
                       <FileText size={18} className="text-slate-500 flex-shrink-0" />
                       <span className="text-sm font-semibold text-slate-300 truncate" title={row.original_filename}>{row.original_filename}</span>
@@ -132,10 +182,11 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                           type="text"
                           value={row.document_number || row.doc_number || ''}
                           onChange={(e) => handleChange(idx, 'document_number', e.target.value)}
-                          disabled={saving}
-                          className="w-full bg-[#1C2333] border border-slate-700 rounded-xl px-4 py-3 text-slate-200 text-sm focus:ring-[3px] focus:ring-indigo-500/30 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-600 disabled:opacity-60"
+                          disabled={readOnly}
+                          className={inputCls(!!problems.doc_number)}
                           placeholder="e.g. SOP-123"
                         />
+                        {problems.doc_number && <p className="mt-1.5 text-[11px] font-semibold text-rose-400">{problems.doc_number}</p>}
                       </div>
 
                       {/* Title */}
@@ -147,10 +198,11 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                           type="text"
                           value={row.document_title || row.title || ''}
                           onChange={(e) => handleChange(idx, 'document_title', e.target.value)}
-                          disabled={saving}
-                          className="w-full bg-[#1C2333] border border-slate-700 rounded-xl px-4 py-3 text-slate-200 text-sm focus:ring-[3px] focus:ring-indigo-500/30 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-600 disabled:opacity-60"
+                          disabled={readOnly}
+                          className={inputCls(!!problems.title)}
                           placeholder="e.g. Quality Assurance Guidelines"
                         />
+                        {problems.title && <p className="mt-1.5 text-[11px] font-semibold text-rose-400">{problems.title}</p>}
                       </div>
 
                       {/* Version */}
@@ -162,14 +214,16 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                           type="text"
                           value={row.version_number || row.version || ''}
                           onChange={(e) => handleChange(idx, 'version_number', e.target.value)}
-                          disabled={saving}
-                          className="w-full bg-[#1C2333] border border-slate-700 rounded-xl px-4 py-3 text-slate-200 text-sm focus:ring-[3px] focus:ring-indigo-500/30 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-600 disabled:opacity-60"
+                          disabled={readOnly}
+                          className={inputCls(!!problems.version)}
                           placeholder="e.g. 1.0"
                         />
+                        {problems.version && <p className="mt-1.5 text-[11px] font-semibold text-rose-400">{problems.version}</p>}
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -177,12 +231,19 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
             <div className="bg-[#1C2333] border-t border-slate-800 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <p className="text-xs text-slate-400 leading-relaxed flex items-start gap-2 max-w-xl">
                 <ShieldCheck size={16} className="text-indigo-400 flex-shrink-0 mt-0.5" />
-                <span>Approving this metadata requires your electronic signature (User ID and password). Pending documents become available to the AI only after approval. This window cannot be closed until the metadata is signed.</span>
+                <span>
+                  Approving this metadata requires your electronic signature (User ID and password). Pending documents become available to the AI only after approval. This window cannot be closed until the metadata is signed.
+                  {invalidCount > 0 && (
+                    <span className="block mt-1 font-semibold text-rose-400">
+                      Document number, title and version are required: {invalidCount} document{invalidCount === 1 ? ' needs' : 's need'} correction before signing.
+                    </span>
+                  )}
+                </span>
               </p>
               <button
                 type="button"
                 onClick={handleRequestSignature}
-                disabled={saving}
+                disabled={saving || invalidCount > 0}
                 className="px-8 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-[0_0_15px_rgba(79,70,229,0.4)] hover:shadow-[0_0_25px_rgba(79,70,229,0.6)] transition-all flex items-center justify-center gap-2 flex-shrink-0 disabled:opacity-70 disabled:cursor-not-allowed"
               >
                 {saving ? <span className="animate-spin border-2 border-white/30 border-t-white rounded-full w-4 h-4" /> : <PenTool size={18} />}

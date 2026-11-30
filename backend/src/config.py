@@ -12,7 +12,9 @@ class CFG:
     INGESTION_DEBUG_DIR = os.path.join(os.path.dirname(DATA_DIR), "debug_ingested_chunks")
     RETRIEVAL_DEBUG_DIR = os.path.join(os.path.dirname(DATA_DIR), "debug_retrieved_chunks")
     
-    OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434") 
+    # OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    # OLLAMA_URL = os.getenv("OLLAMA_URL", "https://4hiiy2dzb43inv-11434.proxy.runpod.net")
     QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
     # QDRANT_URL = "http://localhost:6333" 
     # OLLAMA_URL = "http://157.157.221.29:22222"

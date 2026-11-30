@@ -3,6 +3,7 @@ import { Trash2, UserPlus, Shield, AlertCircle, Lock, Unlock, Key } from 'lucide
 import { getUsers, createUser, deleteUser, updateUserLockStatus, forceUserPasswordReset, getFeatureFlags, updateUserActivationStatus } from '../services/api';
 import GmpSignatureModal from '../components/GmpSignatureModal';
 import toast from 'react-hot-toast';
+import { formatLocalDate } from '../utils/formatters';
 
 const AdminPage = () => {
   const [users, setUsers] = useState([]);
@@ -284,13 +285,14 @@ const AdminPage = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4 text-slate-500 whitespace-nowrap font-mono text-xs">
-                      {new Date(user.created_at).toLocaleDateString()}
+                      {formatLocalDate(user.created_at)}
                     </td>
                     <td className="px-6 py-4 text-right whitespace-nowrap">
                       <div className="flex justify-end items-center gap-2">
                         
-                        {/* Users cannot lock/unlock themselves */}
-                        {user.username !== currentUsername && (currentUserRole === 'FASA SUPER ADMIN' || user.role !== 'FASA SUPER ADMIN') && (
+                        {/* Users cannot lock/unlock themselves — except a locked Super Admin (signed in
+                            with the emergency key) may UNLOCK their own account */}
+                        {(user.username !== currentUsername || (currentUserRole === 'FASA SUPER ADMIN' && user.is_locked)) && (currentUserRole === 'FASA SUPER ADMIN' || user.role !== 'FASA SUPER ADMIN') && (
                           <button
                             onClick={() => handleToggleLockClick(user.username, user.is_locked)}
                             className="px-3 py-1.5 text-xs font-bold rounded-md bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-600 transition-colors"

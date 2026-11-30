@@ -8,8 +8,11 @@ import toast from 'react-hot-toast';
 const LoginPage = () => {
   const [creds, setCreds] = useState({ username: '', password: '' });
   const [resetCreds, setResetCreds] = useState({ old_password: '', new_password: '', confirm_password: '' });
-  const [resetState, setResetState] = useState(null); // null | 'EXPIRED' | 'ADMIN'
+  const [resetState, setResetState] = useState(null); // null | 'EXPIRED' | 'ADMIN' | 'INITIAL'
   const [resetUsername, setResetUsername] = useState('');
+  // First-login change: the password just entered on the sign-in form is sent as the
+  // current password (the backend verifies it again before accepting the new one).
+  const [initialPassword, setInitialPassword] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false); // Added for UX
   const navigate = useNavigate();
@@ -38,6 +41,13 @@ const LoginPage = () => {
                setResetState('EXPIRED');
                setResetUsername(detail.username || creds.username); // <-- ADD THIS LINE
                return;
+           } else if (detail.type === 'INITIAL_PASSWORD_CHANGE_REQUIRED') {
+               // First sign-in with the initial Super Admin password: no session is issued
+               // until the user sets their own password.
+               setResetState('INITIAL');
+               setResetUsername(detail.username || creds.username);
+               setInitialPassword(creds.password);
+               return;
            }
         }
         
@@ -63,14 +73,22 @@ const LoginPage = () => {
 
     setIsLoading(true);
     try {
-      await resetPassword({
+      const result = await resetPassword({
         username: resetUsername,
-        old_password: resetCreds.old_password || null,
+        old_password: (resetState === 'INITIAL' ? initialPassword : resetCreds.old_password) || null,
         new_password: resetCreds.new_password
       });
-      
-      toast.success("Password reset successful! Please log in.");
+
+      if (resetState === 'INITIAL' && result?.account_locked) {
+        // The password was set, but the account was locked before the change (failed attempts).
+        toast.success("Password changed. The account is still locked: sign in again with the emergency key, then unlock it in User Management.", { duration: 10000 });
+      } else {
+        toast.success(resetState === 'INITIAL'
+          ? "Password changed. Please sign in with your new password."
+          : "Password reset successful! Please log in.");
+      }
       setResetState(null); // Return to normal login screen
+      setInitialPassword('');
       setResetCreds({ old_password: '', new_password: '', confirm_password: '' });
       setCreds({ ...creds, password: '' }); // Clear the password field
     } catch (err) {
@@ -96,9 +114,10 @@ const LoginPage = () => {
             {resetState ? <Key size={32} /> : <ShieldCheck size={32} />}
           </div>
           <h1 className="text-2xl font-bold text-slate-800 tracking-tight">
-            {resetState ? 'Password Reset Required' : 'Welcome Back'}
+            {resetState === 'INITIAL' ? 'Set Your Password' : resetState ? 'Password Reset Required' : 'Welcome Back'}
           </h1>
           <p className="text-slate-500 text-sm mt-2 font-medium">
+            {resetState === 'INITIAL' && 'This is the first sign-in with the initial Super Admin password. Please set your own password to continue.'}
             {resetState === 'ADMIN' && 'An administrator has flagged your account for a mandatory password reset.'}
             {resetState === 'EXPIRED' && 'Your password has expired (TTL). Please set a new password to continue.'}
             {!resetState && 'Sign in to FASA Secure Access'}
@@ -262,6 +281,8 @@ const LoginPage = () => {
                 type="button"
                 onClick={() => {
                   setResetState(null);
+                  setInitialPassword('');
+                  setResetCreds({ old_password: '', new_password: '', confirm_password: '' });
                   setError('');
                 }}
                 className="text-xs text-slate-500 hover:text-indigo-600 transition-colors font-medium"

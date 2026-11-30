@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { fetchAuditLogs, exportAuditLogsCSV, exportAuditLogsPDF, logExportAction, fetchSops } from '../services/api';
 import { Shield, Download, FileText, Search, ChevronDown, ChevronUp, X, Table } from 'lucide-react';
-import { parseDeviceInfo } from '../utils/formatters';
+import { parseDeviceInfo, formatLocalDateTime, getUtcOffsetLabel, getLocalTimeZoneName, localInputToUtcIso } from '../utils/formatters';
 import toast from 'react-hot-toast';
 
 const AuditPage = () => {
@@ -25,12 +25,31 @@ const AuditPage = () => {
         }
     }, []);
 
+    // Time zone of this PC: timestamps are displayed (and exported) in local time.
+    const localTimeZone = getLocalTimeZoneName();
+    const localOffset = getUtcOffsetLabel();
+
+    // Filters sent to the server. The date pickers are in LOCAL time; records are
+    // stored in UTC, so the bounds are converted to UTC instants first.
+    const buildServerFilters = (withTimeZone = false) => {
+        const params = {};
+        const from = localInputToUtcIso(filters.date_from);
+        const to = localInputToUtcIso(filters.date_to, true);
+        if (from) params.date_from = from;
+        if (to) params.date_to = to;
+        if (filters.user_id) params.user_id = filters.user_id;
+        if (filters.event_category) params.event_category = filters.event_category;
+        if (withTimeZone) {
+            if (localTimeZone) params.tz = localTimeZone;
+            params.tz_offset = String(-new Date().getTimezoneOffset());
+        }
+        return params;
+    };
+
     const loadLogs = async () => {
         setLoading(true);
         try {
-            // clean filters
-            const cleanFilters = Object.fromEntries(Object.entries(filters).filter(([_, v]) => v !== ''));
-            const data = await fetchAuditLogs(cleanFilters);
+            const data = await fetchAuditLogs(buildServerFilters());
             setLogs(data);
         } catch (err) {
             console.error("Failed to fetch audit logs", err);
@@ -62,13 +81,11 @@ const AuditPage = () => {
     };
 
     const handleExportCSV = () => {
-        const cleanFilters = Object.fromEntries(Object.entries(filters).filter(([_, v]) => v !== ''));
-        exportAuditLogsCSV(cleanFilters);
+        exportAuditLogsCSV(buildServerFilters(true));
     };
 
     const handleExportPDF = () => {
-        const cleanFilters = Object.fromEntries(Object.entries(filters).filter(([_, v]) => v !== ''));
-        exportAuditLogsPDF(cleanFilters);
+        exportAuditLogsPDF(buildServerFilters(true));
     };
 
 
@@ -96,7 +113,8 @@ const AuditPage = () => {
                     "Document Number": liveDoc.doc_number || doc.document_number || doc.doc_number || "-",
                     "Title": liveDoc.title || doc.document_title || doc.title || "-",
                     "Version": liveDoc.version || doc.version_number || doc.version || "-",
-                    "Ingestion Date": log.timestamp_utc,
+                    [`Ingestion Date (Local, ${localOffset})`]: formatLocalDateTime(log.timestamp_utc),
+                    "Ingestion Date (UTC)": log.timestamp_utc,
                     "Ingested By": log.user_id || "SYSTEM",
                     "Role": log.user_role || "-"
                 };
@@ -127,6 +145,9 @@ const AuditPage = () => {
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                         Immutable logs of system events.
                     </p>
+                    <p className="text-xs text-slate-400 mt-1">
+                        Times are shown in this computer's time zone ({localTimeZone ? `${localTimeZone}, ` : ''}{localOffset}). Records are stored in UTC.
+                    </p>
                 </div>
                 <div className="flex gap-3">
 
@@ -148,11 +169,11 @@ const AuditPage = () => {
             <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
                 <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
                     <div>
-                        <label className="block text-xs font-bold text-slate-500 tracking-wider uppercase mb-2">From (UTC)</label>
+                        <label className="block text-xs font-bold text-slate-500 tracking-wider uppercase mb-2">From (Local time)</label>
                         <input type="datetime-local" name="date_from" value={filters.date_from} onChange={handleFilterChange} className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-800 text-sm focus:ring-[3px] focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all" />
                     </div>
                     <div>
-                        <label className="block text-xs font-bold text-slate-500 tracking-wider uppercase mb-2">To (UTC)</label>
+                        <label className="block text-xs font-bold text-slate-500 tracking-wider uppercase mb-2">To (Local time)</label>
                         <input type="datetime-local" name="date_to" value={filters.date_to} onChange={handleFilterChange} className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-800 text-sm focus:ring-[3px] focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all" />
                     </div>
                     <div>
@@ -186,7 +207,7 @@ const AuditPage = () => {
                     <table className="w-full text-left border-collapse text-sm">
                         <thead className="bg-slate-50 text-slate-500 text-xs font-semibold tracking-wider uppercase sticky top-0 border-b border-slate-200">
                             <tr>
-                                <th className="px-6 py-4 whitespace-nowrap">Timestamp (UTC)</th>
+                                <th className="px-6 py-4 whitespace-nowrap">Timestamp (Local, {localOffset})</th>
                                 <th className="px-6 py-4 whitespace-nowrap">Subject</th>
                                 <th className="px-6 py-4 whitespace-nowrap">Event Stream</th>
                                 <th className="px-6 py-4 pr-12">System Justification</th>
@@ -206,7 +227,7 @@ const AuditPage = () => {
                                 logs.map((log) => (
                                     <React.Fragment key={log.id}>
                                         <tr onClick={() => toggleExpand(log.id)} className={`cursor-pointer transition-all duration-150 ${expandedRow === log.id ? 'bg-indigo-50/50 shadow-inner' : 'hover:bg-slate-50'}`}>
-                                            <td className="px-6 py-4 font-mono text-xs text-slate-500 whitespace-nowrap">{log.timestamp_utc.replace('T', ' ').substring(0, 19)}</td>
+                                            <td className="px-6 py-4 font-mono text-xs text-slate-500 whitespace-nowrap" title={`Recorded (UTC): ${log.timestamp_utc}`}>{formatLocalDateTime(log.timestamp_utc)}</td>
                                             <td className="px-6 py-4">
                                                 <div className="font-bold text-slate-800">{log.user_id || 'SYSTEM'}</div>
                                                 <div className="text-[10px] text-indigo-500 font-extrabold tracking-widest uppercase mt-0.5">{log.user_role}</div>

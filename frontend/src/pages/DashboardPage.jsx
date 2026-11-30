@@ -7,6 +7,7 @@ import GmpSignatureModal from '../components/GmpSignatureModal';
 import MetadataEditModal from '../components/MetadataEditModal';
 import api from '../services/api';
 import toast from 'react-hot-toast';
+import { formatLocalDate } from '../utils/formatters';
 import {
   Trash2, RefreshCw, FileText, LayoutDashboard, Database,
   AlertTriangle, CheckCircle, XCircle, Shield, Activity,
@@ -44,23 +45,25 @@ const DashboardPage = () => {
       results = results.filter(sop => sop.status === filterStatus);
     }
 
+    // Date filters compare LOCAL calendar dates ("YYYY-MM-DD"), the same dates shown
+    // in the table (the server stores the ingestion time in UTC).
+    const localIngestionDate = (sop) => {
+      if (!sop.ingestion_date || sop.ingestion_date === "-") return null;
+      const day = formatLocalDate(sop.ingestion_date);
+      return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+    };
+
     if (dateFrom) {
-      const fromBoundary = new Date(dateFrom);
-      fromBoundary.setHours(0, 0, 0, 0); // Start of day
       results = results.filter(sop => {
-        if (!sop.ingestion_date || sop.ingestion_date === "-") return false;
-        const itemDate = new Date(sop.ingestion_date);
-        return !isNaN(itemDate) && itemDate >= fromBoundary;
+        const day = localIngestionDate(sop);
+        return day !== null && day >= dateFrom;
       });
     }
 
     if (dateTo) {
-      const toBoundary = new Date(dateTo);
-      toBoundary.setHours(23, 59, 59, 999); // End of day
       results = results.filter(sop => {
-        if (!sop.ingestion_date || sop.ingestion_date === "-") return false;
-        const itemDate = new Date(sop.ingestion_date);
-        return !isNaN(itemDate) && itemDate <= toBoundary;
+        const day = localIngestionDate(sop);
+        return day !== null && day <= dateTo;
       });
     }
 
@@ -167,7 +170,9 @@ const DashboardPage = () => {
       loadFiles();
       if (selectedSop?.filename === sop_id) setSelectedSop(null);
     } catch (e) {
-      toast.error("Failed to delete SOP");
+      // Show the backend's reason (e.g. vector database unavailable -> nothing was deleted)
+      const detail = e.response?.data?.detail;
+      toast.error(typeof detail === 'string' && detail ? detail : "Failed to delete SOP", { duration: 6000 });
     }
   };
 
@@ -235,7 +240,7 @@ const DashboardPage = () => {
         "Document Number": s.doc_number || "Unknown",
         "Title": s.title || "Unknown",
         "Version": s.version || "1.0",
-        "Ingested Date": s.ingestion_date || "Unknown",
+        "Ingested Date": s.ingestion_date && s.ingestion_date !== "-" ? formatLocalDate(s.ingestion_date) : "Unknown",
         "Status": s.status
       }));
 
@@ -437,9 +442,9 @@ const DashboardPage = () => {
               </select>
             </div>
 
-            {/* Date From (UTC) */}
+            {/* Date From (local date) */}
             <div className="w-full md:w-auto">
-              <label className="block text-xs font-bold text-gray-500 tracking-wider uppercase mb-1">From (UTC)</label>
+              <label className="block text-xs font-bold text-gray-500 tracking-wider uppercase mb-1">From</label>
               <input
                 type="date"
                 value={dateFrom}
@@ -448,9 +453,9 @@ const DashboardPage = () => {
               />
             </div>
 
-            {/* Date To (UTC) */}
+            {/* Date To (local date) */}
             <div className="w-full md:w-auto">
-              <label className="block text-xs font-bold text-gray-500 tracking-wider uppercase mb-1">To (UTC)</label>
+              <label className="block text-xs font-bold text-gray-500 tracking-wider uppercase mb-1">To</label>
               <input
                 type="date"
                 value={dateTo}
@@ -562,7 +567,7 @@ const DashboardPage = () => {
 
                     {/* 6. Ingestion Date */}
                     <td className="p-4 text-sm text-gray-500 whitespace-nowrap font-mono">
-                      {sop.ingestion_date}
+                      {formatLocalDate(sop.ingestion_date)}
                     </td>
                   </tr>
                 ))}
@@ -601,7 +606,7 @@ const DashboardPage = () => {
                   <p><span className="font-medium">SOP ID:</span> {selectedSop.filename}</p>
                   <p><span className="font-medium">Version:</span> {selectedSop.version}</p>
                   <p><span className="font-medium">Doc No:</span> {selectedSop.doc_number}</p>
-                  <p><span className="font-medium">Ingested:</span> {selectedSop.ingestion_date}</p>
+                  <p><span className="font-medium">Ingested:</span> {formatLocalDate(selectedSop.ingestion_date)}</p>
                 </div>
               </div>
 
