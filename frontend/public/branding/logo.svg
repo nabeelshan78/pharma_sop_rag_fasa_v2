@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="FASA">
+  <title>FASA - Fast AI SOP Assistant</title>
+  <defs>
+    <linearGradient id="fasaBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="fasaShine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fasaSpark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App tile -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#fasaBg)"/>
+  <rect x="4" y="4" width="120" height="60" rx="28" fill="url(#fasaShine)"/>
+
+  <g transform="translate(-6 0)">
+  <!-- SOP document with folded corner -->
+  <path d="M50 15 H70 L84 29 V67 A6 6 0 0 1 78 73 H50 A6 6 0 0 1 44 67 V21 A6 6 0 0 1 50 15 Z" fill="#FFFFFF"/>
+  <path d="M70 15 V24 A5 5 0 0 0 75 29 H84 Z" fill="#C7D2FE"/>
+  <rect x="51" y="37" width="24" height="5" rx="2.5" fill="#A5B4FC"/>
+  <rect x="51" y="47" width="27" height="5" rx="2.5" fill="#C7D2FE"/>
+  <rect x="51" y="57" width="17" height="5" rx="2.5" fill="#C7D2FE"/>
+
+  <!-- AI spark -->
+  <path d="M88 50 C89.2 58.8 92.2 61.8 101 63 C92.2 64.2 89.2 67.2 88 76 C86.8 67.2 83.8 64.2 75 63 C83.8 61.8 86.8 58.8 88 50 Z"
+        fill="url(#fasaSpark)" stroke="#5B3FE0" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>
+  <circle cx="100" cy="51" r="2.8" fill="#67E8F9"/>
+  </g>
+
+  <!-- Wordmark "FASA" (drawn as shapes, so it looks the same on every PC) -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 109 V90 H39 M26 99 H36"/>
+    <path d="M45 109 L53 90 L61 109 M48.6 102 H57.4"/>
+    <path d="M82 93.5 C80.6 91.2 78 90 75 90 C70.8 90 68 92.2 68 95 C68 98.2 70.8 99.2 75 100 C79.4 100.8 82.5 102 82.5 105 C82.5 107.9 79.6 110 75.2 110 C71.8 110 69 108.8 67.6 106.6"/>
+    <path d="M89 109 L97 90 L105 109 M92.6 102 H101.4"/>
+  </g>
+</svg>

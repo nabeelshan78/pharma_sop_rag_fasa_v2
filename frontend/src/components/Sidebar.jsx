@@ -3,6 +3,8 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useChat } from '../context/ChatProvider';
 import { MessageSquare, FileText, LogOut, Users, Settings, Shield, Sliders } from 'lucide-react';
 import { logout } from '../services/api';
+import BrandLogo from './BrandLogo';
+import { APP_NAME, APP_FULL_NAME, APP_VERSION } from '../appInfo';
 
 const Sidebar = ({ isOpen = true }) => {
   const navigate = useNavigate();
@@ -32,11 +34,16 @@ const Sidebar = ({ isOpen = true }) => {
     <div className={`bg-slate-900 text-white flex flex-col h-full border-r border-slate-800 relative z-20 transition-all duration-300 overflow-hidden ${isOpen ? 'w-64' : 'w-0 border-transparent'}`}>
       <div className="w-64 flex flex-col h-full">
       {/* --- UPDATED HEADER SECTION --- */}
-      <div className="flex items-center gap-3 px-6 py-8">
-        <div className="w-9 h-9 bg-indigo-600 rounded-xl flex items-center justify-center font-bold text-lg shadow-inner ring-1 ring-indigo-500/50 text-white">F</div>
-        <div>
-          <span className="text-xl font-bold tracking-tight text-white block leading-none">FASA</span>
-          <span className="text-[10px] font-semibold text-indigo-400 uppercase tracking-widest mt-1 block">Neural Core</span>
+      <div className="flex items-center gap-3 px-6 py-8" title={`${APP_NAME} — ${APP_FULL_NAME}, version ${APP_VERSION}`}>
+        <BrandLogo size={40} maxWidth={96} className="shrink-0 drop-shadow-md" />
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xl font-bold tracking-tight text-white leading-none">{APP_NAME}</span>
+            <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-400/30 text-[10px] font-bold text-indigo-300 leading-none tracking-wide">
+              v{APP_VERSION}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold text-indigo-400 uppercase tracking-widest mt-1.5 block">Neural Core</span>
         </div>
       </div>
 

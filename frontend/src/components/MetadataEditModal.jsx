@@ -43,8 +43,8 @@ const metadataProblems = (row) => {
   else if (dn.length > 100) problems.doc_number = 'Max 100 characters';
   if (PLACEHOLDER_VALUES.has(t.toLowerCase()) || !/[\p{L}\p{N}_]/u.test(t)) problems.title = 'Document title is required';
   else if (t.length > 300) problems.title = 'Max 300 characters';
-  if (PLACEHOLDER_VALUES.has(v.toLowerCase())) problems.version = 'Version is required';
-  else if (!/\d/.test(v)) problems.version = 'Must contain a number';
+  // Version is free text (e.g. 0.4, 0-6, Rev. B) but must be filled in.
+  if (PLACEHOLDER_VALUES.has(v.toLowerCase()) || !/[\p{L}\p{N}]/u.test(v)) problems.version = 'Version is required';
   else if (v.length > 50) problems.version = 'Max 50 characters';
   return problems;
 };

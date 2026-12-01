@@ -2,8 +2,10 @@
 import React, { useState } from 'react';
 import { login, resetPassword } from '../services/api';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, ArrowRight, ShieldCheck, AlertCircle, Loader2, Key } from 'lucide-react';
+import { User, Lock, ArrowRight, AlertCircle, Loader2, Key } from 'lucide-react';
 import toast from 'react-hot-toast';
+import BrandLogo from '../components/BrandLogo';
+import { APP_NAME, APP_FULL_NAME, APP_VERSION } from '../appInfo';
 
 const LoginPage = () => {
   const [creds, setCreds] = useState({ username: '', password: '' });
@@ -110,9 +112,20 @@ const LoginPage = () => {
 
         {/* Header Section */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 mb-5 ring-4 ring-indigo-50/50 shadow-sm">
-            {resetState ? <Key size={32} /> : <ShieldCheck size={32} />}
-          </div>
+          {resetState ? (
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 mb-5 ring-4 ring-indigo-50/50 shadow-sm">
+              <Key size={32} />
+            </div>
+          ) : (
+            <div className="flex flex-col items-center mb-5">
+              <BrandLogo size={64} maxWidth={220} className="drop-shadow-lg" />
+              <div className="mt-3 flex items-center gap-2">
+                <span className="text-sm font-bold tracking-[0.2em] text-slate-700">{APP_NAME}</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-100 text-[10px] font-bold text-indigo-600 leading-none">v{APP_VERSION}</span>
+              </div>
+              <span className="text-[11px] text-slate-400 font-medium mt-1">{APP_FULL_NAME}</span>
+            </div>
+          )}
           <h1 className="text-2xl font-bold text-slate-800 tracking-tight">
             {resetState === 'INITIAL' ? 'Set Your Password' : resetState ? 'Password Reset Required' : 'Welcome Back'}
           </h1>
@@ -295,7 +308,7 @@ const LoginPage = () => {
 
         <div className="mt-8 text-center">
           <p className="text-xs text-slate-400">
-            Protected by FASA Security
+            Protected by FASA Security · Version {APP_VERSION}
           </p>
         </div>
       </div>

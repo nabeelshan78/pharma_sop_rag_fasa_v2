@@ -140,6 +140,19 @@ del health.tmp 2>nul
 
 echo    [OK] Backend has finished starting!
 
+REM ── Super Admin emergency key: created once, at the first start of this installation ──
+if exist "data\FASA_EMERGENCY_KEY.txt" (
+    echo.
+    echo  ========================================================
+    echo   [IMPORTANT] Super Admin emergency key
+    echo  ========================================================
+    echo   This installation has its own emergency key for a locked
+    echo   Super Admin account. It is shown only in this file:
+    echo       !CD!\data\FASA_EMERGENCY_KEY.txt
+    echo   Store the key in a safe place, then DELETE the file.
+    echo  ========================================================
+)
+
 :SHOWURLS
 echo.
 echo  ========================================================

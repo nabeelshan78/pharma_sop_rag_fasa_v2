@@ -246,6 +246,8 @@ The system creates a Super Admin account on first boot:
 
 > **Mandatory password change at first login:** the Super Admin account is created with this initial password only. The first sign-in with it opens a **Set Your Password** screen instead of the application — the Super Admin cannot be used until you choose your own password. Then sign in with the new password. This is required only once: later sign-ins are not forced to change the password again. (An existing installation whose Super Admin still uses the initial password also asks for the change at its next sign-in.)
 
+> **Super Admin emergency key (created at the first start):** each installation generates its own emergency key for a *locked* Super Admin account. It is stored only as a one-way hash and shown once, in the file `data\FASA_EMERGENCY_KEY.txt` in the FASA folder (`fasa_start.bat` points to it). **Store the key in a safe, controlled place, then delete the file.** If the Super Admin account is ever locked, sign in as the Super Admin with this key instead of the password, then unlock the account in User Management (every use is recorded in the audit trail). If the key is lost, anyone with access to the FASA server can create a new one (the old key stops working; the new key is written to the same file): `docker exec fasa_backend python -m src.auth.emergency_key --regenerate`
+
 ### 3. Upload Your First SOPs
 1. Click **SOP Management** in the sidebar.
 2. Click **Upload** and select one or more PDF files.
@@ -273,7 +275,7 @@ The system creates a Super Admin account on first boot:
 - **Ingest** pending files to process and index them into the vector database.
 - **Activate/Deactivate** approved SOPs without deleting them — deactivated SOPs are excluded from search results. Documents in *Pending Review* cannot be activated with this switch. **Only one version of a document can be active** (versions are identified by their verified document number): a version cannot be activated while another version of the same document is active — deactivate the active version first.
 - **Delete** SOPs permanently (with GMP e-signature confirmation).
-- **Approval gate — Verify Metadata (mandatory e-signature)** — ingestion and approval are two separate steps. Ingestion never activates a document: every newly ingested document is placed in **Pending Review**, and the AI cannot retrieve it (Chat and Key Terms only search *Active* documents). A *Verify Extracted Metadata* window then opens so you can correct the document number, title, or version. It cannot be skipped or closed: the metadata must be approved with an electronic signature (User ID + password + justification). Document number, title and version are mandatory: placeholder values such as "Unknown" or "N/A", blank titles, and versions without a number are refused, and nothing is approved until every document to be approved has valid metadata. Only that signed approval makes the documents **Active**; if a newer approved version of the same document already exists, the approved document becomes *Inactive*, and an approved newer version automatically supersedes older ones. Until it is signed, the window re-opens whenever SOP Management is opened, and a new ingestion cannot be started.
+- **Approval gate — Verify Metadata (mandatory e-signature)** — ingestion and approval are two separate steps. Ingestion never activates a document: every newly ingested document is placed in **Pending Review**, and the AI cannot retrieve it (Chat and Key Terms only search *Active* documents). A *Verify Extracted Metadata* window then opens so you can correct the document number, title, or version. It cannot be skipped or closed: the metadata must be approved with an electronic signature (User ID + password + justification). Document number, title and version are mandatory: placeholder values such as "Unknown" or "N/A" and blank fields are refused (the version is free text, e.g. 0.4, 0-6 or Rev. B, but must be filled in), and nothing is approved until every document to be approved has valid metadata. Only that signed approval makes the documents **Active**; if a newer approved version of the same document already exists, the approved document becomes *Inactive*, and an approved newer version automatically supersedes older ones. Until it is signed, the window re-opens whenever SOP Management is opened, and a new ingestion cannot be started.
 - View ingestion status, document language, and version history.
 
 ### Audit Trail
@@ -286,7 +288,7 @@ The system creates a Super Admin account on first boot:
 ### User Management (Admin)
 - The **Super Admin** account (`root`) is listed only for the Super Admin. Other administrators do not see it in User Management and cannot change it.
 - **Create** new user accounts with assigned roles.
-- **Lock/Unlock** accounts (e.g., after failed login attempts). Users cannot lock or unlock their own account — with one exception: a locked **Super Admin**, after signing in with the emergency override key, can **unlock their own account** here (e-signature + justification, recorded in the audit trail). Afterwards the normal password works again.
+- **Lock/Unlock** accounts (e.g., after failed login attempts). Users cannot lock or unlock their own account — with one exception: a locked **Super Admin**, after signing in with the installation's emergency key (see *First-Time Login*), can **unlock their own account** here (e-signature + justification, recorded in the audit trail). Afterwards the normal password works again.
 - **Activate/Deactivate** accounts permanently.
 - **Force Password Reset** — flag an account to require a new password on next login.
 - **Delete** users (with justification).
@@ -308,6 +310,12 @@ The system creates a Super Admin account on first boot:
 ### Disaster Recovery
 - **Export** — download a complete system snapshot (SQLite database + Qdrant vectors + raw SOPs) as a compressed `.tar.gz` file.
 - **Import** — restore from a previously exported snapshot. The system locks during import, restarts automatically, and forces all users to re-authenticate.
+
+---
+
+### Logo & Version
+- The FASA logo is shown in the sidebar, on the login page, on the Chat start screen and as the browser tab icon. The version (**v1.0**) is shown next to the name in the sidebar and on the login page.
+- **To use your own logo:** replace `frontend/public/branding/logo.svg` with your SVG file (same name), **or** copy a PNG image to `frontend/public/branding/logo.png` (a `logo.png` is used instead of `logo.svg` when present). Any size or shape works — the image is scaled to fit without distortion; a square image looks best. Then restart FASA with `fasa_start.bat` (it rebuilds the interface). The browser tab icon always uses `logo.svg`. In the encrypted secure delivery package (built with `build_secure_delivery.py`) the interface is already built: replace the logo in `frontend/dist/branding/` instead, then restart with `fasa_start.bat`.
 
 ---
 

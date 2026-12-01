@@ -99,3 +99,13 @@ If you need to see what the system is doing behind the scenes (e.g., if an inges
 If you want to completely erase the FASA Docker images, containers, and database from your computer to start fresh:
 1. Double-click **`fasa_uninstall.bat`**.
 2. Follow the prompt to decide if you want to keep your uploaded SOPs or delete everything.
+
+---
+
+## 8. Changing the Logo
+FASA shows its logo in the sidebar, on the login page, on the Chat start screen and as the browser tab icon. To use your own logo:
+
+- **Readable Source Code Mode:** replace `frontend\public\branding\logo.svg` with your SVG file (same name), **or** copy a PNG image to `frontend\public\branding\logo.png` (a `logo.png` is used instead of `logo.svg` when present).
+- **Encrypted Secure Delivery package:** do the same in `frontend\dist\branding\` (the package contains only the built interface).
+
+Any size or shape works (the image is scaled to fit without distortion; a square image looks best). Then restart FASA with **`fasa_stop.bat`** and **`fasa_start.bat`** (the start script rebuilds the interface). The browser tab icon always uses `logo.svg`.

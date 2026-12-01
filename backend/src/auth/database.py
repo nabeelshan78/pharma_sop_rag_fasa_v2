@@ -10,7 +10,8 @@ DB_PATH = CFG.DB_PATH
 
 HARDCODED_SUPER_ADMIN_USERNAME = "root"
 HARDCODED_SUPER_ADMIN_PASSWORD = "password123!"
-HARDCODED_SUPER_ADMIN_UNLOCK_KEY = "fasa-override-321!"
+# The Super Admin emergency override key is no longer in the code: each installation
+# generates its own at the first start (see src/auth/emergency_key.py).
 
 def get_connection():
     return sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -139,7 +140,6 @@ def init_db(root_password=None):
             "INSERT INTO users (username, password_hash, role, created_at, created_by, force_password_reset) VALUES (?, ?, ?, ?, ?, ?)",
             (root_username, hashed, "FASA SUPER ADMIN", datetime.now(timezone.utc).isoformat(), "SYSTEM", 1)
         )
-        print(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> Created SUPER ADMIN account (password change required at first login).")
     elif not root_row[1]:
         # Existing installations (root created before this rule): if root still has the
         # default password, require the change too. A root whose password was already
@@ -150,7 +150,6 @@ def init_db(root_password=None):
             still_default = False
         if still_default:
             c.execute("UPDATE users SET force_password_reset = 1 WHERE username = ?", (root_username,))
-            print(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> SUPER ADMIN still uses the default password: change required at next login.")
 
     # Local imports to prevent circular dependencies
     from src.rag.prompts import STRICT_QA_PROMPT_STR, REFINE_QA_PROMPT_STR, QUERY_REWRITE_PROMPT_STR
@@ -184,8 +183,31 @@ def init_db(root_password=None):
         except sqlite3.IntegrityError:
             pass
 
+    # 5. Super Admin emergency override key: created once per installation (first start),
+    #    stored only as a hash; the readable key goes to data/FASA_EMERGENCY_KEY.txt.
+    from .emergency_key import ensure_emergency_key, KEY_FILE_NAME
+    emergency_key_created = False
+    try:
+        emergency_key_created = ensure_emergency_key(conn)
+    except Exception as e:
+        # Nothing is stored if the key file cannot be written; it is retried at the next start.
+        print(f"[WARN] Could not create the Super Admin emergency key file ({e}). Retrying at the next start.")
+
     conn.commit()
     conn.close()
+
+    if emergency_key_created:
+        try:
+            from src.audit.logger import log_audit_event  # after commit: the logger uses its own connection
+            log_audit_event(
+                event_category="SECURITY",
+                event_action="EMERGENCY_KEY_GENERATED",
+                user_id="SYSTEM",
+                details={"message": "Unique Super Admin emergency override key created for this installation (stored as a hash only).",
+                         "key_file": KEY_FILE_NAME},
+            )
+        except Exception as e:
+            print(f"[WARN] Emergency key created, but the audit record could not be written: {e}")
 
 # --- GETTERS & SETTERS ---
 

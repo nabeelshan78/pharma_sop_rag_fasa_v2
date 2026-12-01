@@ -4,6 +4,10 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    // Changes with every build/dev start: makes browsers load a replaced logo immediately
+    __FASA_BUILD_ID__: JSON.stringify(Date.now().toString(36)),
+  },
   server: {
     host: true,
     port: 3000,

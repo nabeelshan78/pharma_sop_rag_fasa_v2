@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import CitationTooltip from '../components/CitationTooltip';
 import { getFeatureFlags } from '../services/api';
 import toast from 'react-hot-toast';
+import BrandLogo from '../components/BrandLogo';
 const ChatPage = () => {
     const role = localStorage.getItem('role') || 'Guest';
     const isAdmin = role === 'FASA SUPER ADMIN' || role === 'Admin';
@@ -134,8 +135,8 @@ const ChatPage = () => {
                     <>
                         {messages.length === 0 && (
                             <div className="flex flex-col items-center justify-center h-full text-center space-y-6 animate-fade-in-up">
-                                <div className="bg-white p-6 rounded-full shadow-xl shadow-blue-100 ring-1 ring-blue-50">
-                                    <Bot size={48} className="text-blue-600" />
+                                <div className="bg-white p-5 rounded-3xl shadow-xl shadow-blue-100 ring-1 ring-blue-50">
+                                    <BrandLogo size={72} maxWidth={200} />
                                 </div>
                                 <div className="space-y-2">
                                     <h2 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">FASA Neural Core</h2>
