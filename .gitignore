@@ -33,3 +33,6 @@ documentation/fix_report/
 
 # Internal running log of fixes (also excluded from the delivery zip in zip_project.py)
 FIXES_LOG.md
+
+FASA_SECURE/
+FASA_TEST/
