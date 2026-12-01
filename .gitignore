@@ -36,3 +36,6 @@ FIXES_LOG.md
 
 FASA_SECURE/
 FASA_TEST/
+
+# Internal: how to remove everything FASA from the dev laptop (also excluded in zip_project.py)
+CLEANUP_THIS_PC.md
