@@ -33,8 +33,7 @@ services:
       - model_cache:/root/.cache
     environment:
       - QDRANT_URL=http://qdrant:6333
-      # - OLLAMA_URL=http://host.docker.internal:11434
-      - OLLAMA_URL=http://63.141.33.149:22129
+      - OLLAMA_URL=http://host.docker.internal:11434
       # - OLLAMA_URL=https://fifty-bobcats-love.loca.lt
       - JWT_SECRET=${JWT_SECRET:-supersecret}
     depends_on:
