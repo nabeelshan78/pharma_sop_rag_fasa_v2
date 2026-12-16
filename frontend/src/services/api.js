@@ -217,6 +217,12 @@ export const acknowledgeIngest = async () => {
     return response.data;
 };
 
+/** Read-only integrity check of the whole audit trail hash chain. */
+export const verifyAuditChain = async () => {
+  const res = await api.post('/audit/verify-chain');
+  return res.data;
+};
+
 export const logExportAction = async (export_type, format, details) => {
   const res = await api.post('/audit/log-export', { export_type, format, details });
   return res.data;

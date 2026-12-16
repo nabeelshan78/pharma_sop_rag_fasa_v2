@@ -29,6 +29,17 @@ class CFG:
     RETRIEVAL_ALPHA_KeyTerms = 0.5
     RERANK_TOP_N = 5
     RERANK_MODEL = "BAAI/bge-reranker-base"
+    # Each context block given to the AI starts with one line holding the document's
+    # registered number, title and version (read from the SOP list at question time).
+    CONTEXT_DOCUMENT_HEADER = True
+    # A question that names a registered Active document number (e.g. "PROC-000003") also
+    # searches inside that document, and one of the final context blocks is kept for it.
+    DOC_NUMBER_AWARE_RETRIEVAL = True
+    DOC_NUMBER_MAX_TARGETS = 3
+    # Reranker scores the chunks against the bare question only (without the
+    # "Reply to me entirely in Target Language: ..." instruction, which is meant for the AI).
+    # ON since 2026-12-16 (False = previous behaviour: the reranker also scored the instruction).
+    RERANK_WITH_CLEAN_QUESTION = True
     EMBED_MODEL_NAME = "nomic-embed-text-v2-moe"
     EMBED_BATCH_SIZE = 8
     DISTANCE_METRIC = "Cosine"

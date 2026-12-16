@@ -8,6 +8,35 @@ from src.config import CFG
 
 DB_PATH = CFG.DB_PATH
 
+# Document numbers that mean "not provided" (compared trimmed, case-insensitive). Such
+# documents are never grouped as versions of each other. Shared by the approval rules
+# (routes_sops_review._doc_number_key) and the one-active-version index below.
+UNKNOWN_DOC_NUMBERS = frozenset({"", "unknown", "unknown doc", "---", "-", "n/a", "na", "none", "null"})
+
+# Same identity as the app (trimmed, case-insensitive). SQLite's trim/lower are never STRICTER
+# than Python's strip().lower(), so the index can never block an approval the app allows.
+_DOC_KEY_SQL = "lower(trim(doc_number, char(32, 9, 10, 11, 12, 13)))"
+
+def _ensure_one_active_version_index(c):
+    """
+    DATABASE-LEVEL SAFETY NET for "one active version per document": at most one row per
+    normalized document number may have status 'Active' (placeholder numbers excluded).
+    The approval workflow already guarantees this (old version deactivated before the new
+    one is activated); this index makes the database itself refuse a second Active row.
+    """
+    placeholders = ", ".join("'" + v.replace("'", "''") + "'" for v in sorted(UNKNOWN_DOC_NUMBERS))
+    try:
+        c.execute(f'''
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_one_active_version
+            ON documents ({_DOC_KEY_SQL})
+            WHERE status = 'Active' AND doc_number IS NOT NULL
+              AND {_DOC_KEY_SQL} NOT IN ({placeholders})
+        ''')
+    except sqlite3.DatabaseError as e:
+        # Only possible if the database already holds two Active versions of a document.
+        print(f"[WARN] One-active-version index not created ({e}). "
+              f"Deactivate the duplicate Active versions; the index is created at the next start.")
+
 HARDCODED_SUPER_ADMIN_USERNAME = "root"
 HARDCODED_SUPER_ADMIN_PASSWORD = "password123!"
 # The Super Admin emergency override key is no longer in the code: each installation
@@ -90,6 +119,9 @@ def init_db(root_password=None):
         )
     ''')
     
+    # 2.6 One active version per document (database-level constraint)
+    _ensure_one_active_version_index(c)
+
     # 3. Audit Logs Table (Tamper-Evident Ledger)
     c.execute('''
         CREATE TABLE IF NOT EXISTS audit_logs (
@@ -392,26 +424,69 @@ def get_documents_by_doc_number(doc_number):
     conn.close()
     return docs
 
+# The three writers below roll back and close their connection when the write fails
+# (e.g. the one-active-version index refuses it): a failed write must never leave the
+# database locked for the rollback that follows.
 def update_document_metadata(sop_id, doc_number, title, version, status):
     conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        "UPDATE documents SET doc_number = ?, title = ?, version = ?, status = ?, ingested_at = ? WHERE sop_id = ?",
-        (doc_number, title, version, status, datetime.now(timezone.utc).isoformat(), sop_id)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE documents SET doc_number = ?, title = ?, version = ?, status = ?, ingested_at = ? WHERE sop_id = ?",
+            (doc_number, title, version, status, datetime.now(timezone.utc).isoformat(), sop_id)
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+def update_documents_metadata_atomic(items):
+    """
+    items: [(sop_id, doc_number, title, version, status)], written in ONE transaction.
+    Document numbers are cleared first, so exchanging numbers between Active documents
+    (e.g. A: PROC-1 -> PROC-2 and B: PROC-2 -> PROC-1) never trips the one-active-version
+    index half-way. Either all rows are updated or none.
+    """
+    conn = get_connection()
+    try:
+        c = conn.cursor()
+        now = datetime.now(timezone.utc).isoformat()
+        for sop_id, _, _, _, _ in items:
+            c.execute("UPDATE documents SET doc_number = NULL WHERE sop_id = ?", (sop_id,))
+        for sop_id, doc_number, title, version, status in items:
+            c.execute(
+                "UPDATE documents SET doc_number = ?, title = ?, version = ?, status = ?, ingested_at = ? WHERE sop_id = ?",
+                (doc_number, title, version, status, now, sop_id)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def change_document_status(sop_id, new_status):
     conn = get_connection()
-    c = conn.cursor()
-    c.execute("UPDATE documents SET status = ? WHERE sop_id = ?", (new_status, sop_id))
-    conn.commit()
-    conn.close()
+    try:
+        c = conn.cursor()
+        c.execute("UPDATE documents SET status = ? WHERE sop_id = ?", (new_status, sop_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def delete_document_record(sop_id):
     conn = get_connection()
-    c = conn.cursor()
-    c.execute("DELETE FROM documents WHERE sop_id = ?", (sop_id,))
-    conn.commit()
-    conn.close()
+    try:
+        c = conn.cursor()
+        c.execute("DELETE FROM documents WHERE sop_id = ?", (sop_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

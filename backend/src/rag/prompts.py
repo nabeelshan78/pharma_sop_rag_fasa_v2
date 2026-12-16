@@ -7,9 +7,10 @@ STRICT_QA_PROMPT_STR = (
     "\n"
 
     "### 1. INPUT STRUCTURE (CRITICAL)\n"
-    "The context is divided into distinct BLOCKS. Each block has a specific integer `CITATION_ID_TO_USE`.\n"
+    "The context is divided into distinct BLOCKS. Each block has a specific integer `CITATION_ID_TO_USE` and a DOCUMENT line giving the registered document number, title and version of the SOP the block comes from.\n"
     "--- BLOCK START ---\n"
     "CITATION_ID_TO_USE: [Source X]\n"
+    "DOCUMENT: ...number... | Registered title: ...title... | Version: ...version...\n"
     "CONTENT: ...text...\n"
     "--- BLOCK END ---\n"
     "\n"
@@ -139,9 +140,10 @@ REFINE_QA_PROMPT_STR = (
     "\n"
 
     "### 1. INPUT STRUCTURE (CRITICAL)\n"
-    "The context is divided into distinct BLOCKS. Each block has a specific integer `CITATION_ID_TO_USE`.\n"
+    "The context is divided into distinct BLOCKS. Each block has a specific integer `CITATION_ID_TO_USE` and a DOCUMENT line giving the registered document number, title and version of the SOP the block comes from.\n"
     "--- BLOCK START ---\n"
     "CITATION_ID_TO_USE: [Source X]\n"
+    "DOCUMENT: ...number... | Registered title: ...title... | Version: ...version...\n"
     "CONTENT: ...text...\n"
     "--- BLOCK END ---\n"
     "\n"

@@ -115,12 +115,14 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
 
     setSaving(true);
     try {
-      await updateSopsMetadata(buildUpdates(), {
+      const result = await updateSopsMetadata(buildUpdates(), {
         username: credentials.username,
         password: credentials.password,
         justification
       });
       toast.success("Metadata approved and signed successfully");
+      // e.g. a version approved as Inactive because its order against the active version is unclear
+      (result?.notices || []).forEach((notice) => toast(notice, { icon: '⚠️', duration: 15000 }));
       setSignOpen(false);
       if (onFinalized) onFinalized();
     } catch (err) {

@@ -55,7 +55,7 @@ def ingestion_worker_wrapper(data_dir: str, incremental: bool, rag_engine_instan
         if incremental:
             files_to_process = [f"{doc[0]}.pdf" for doc in all_docs if doc[5] == "Pending"]
         else:
-            files_to_process = [f"{doc[0]}.pdf" for doc in all_docs]
+            files_to_process = [f"{doc[0]}.pdf" for doc in all_docs if doc[5] != "Deleting"]
         
         for f in files_to_process:
             filepath = os.path.join(data_dir, f)

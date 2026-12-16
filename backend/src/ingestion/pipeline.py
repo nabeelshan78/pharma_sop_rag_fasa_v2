@@ -24,6 +24,39 @@ def update_ui_status(progress: int, message: str):
     except Exception as e:
         print(f"⚠️ Status update failed: {e}")
 
+def _mark_ingestion_failed(sop_id: str, filename: str, original_filename: str, reason: str, audit_context=None):
+    """
+    SAFETY NET: a document that produced no usable content is set to 'Failed' (never left
+    in 'Pending', where it would be retried on every ingestion and block the review), and
+    the reason is recorded in the audit trail. 'Failed' documents are never retrievable;
+    the review window only acknowledges them; they are removed by deleting them.
+    """
+    print(f"   ❌ {filename} ({original_filename}) -> Failed: {reason}")
+    try:
+        change_document_status(sop_id, "Failed")
+    except Exception as e:
+        print(f"   ⚠️ Could not set {filename} to Failed: {e}")
+    try:
+        from src.audit.logger import log_audit_event
+        ctx = audit_context or {}
+        log_audit_event(
+            event_category="INGESTION",
+            event_action="SOP_INGESTION_FAILED",
+            user_id=ctx.get("user_id"),
+            user_role=ctx.get("user_role"),
+            ip_address=ctx.get("ip_address"),
+            device_info=ctx.get("device_info"),
+            details={
+                "sop_id": sop_id,
+                "original_filename": original_filename,
+                "status": "Failed",
+                "reason": reason,
+            },
+        )
+    except Exception as e:
+        print(f"   ⚠️ Could not write the ingestion failure to the audit trail: {e}")
+
+
 def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_instance=None, audit_context=None):
     """
     The Main Worker Function.
@@ -64,8 +97,11 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
             time.sleep(1) # Give DB a moment to breathe
             
             # Reset all DB documents to Pending
+            # (except documents whose deletion was started but not finished: they must not come back)
             docs = get_all_documents()
             for doc in docs:
+                if doc[5] == "Deleting":
+                    continue
                 change_document_status(doc[0], "Pending")
             
         except Exception as e:
@@ -87,6 +123,8 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                 files_to_process.append(f"{doc[0]}.pdf")
     else:
         for doc in docs:
+            if doc[5] == "Deleting":
+                continue  # deletion started but not finished: must not come back
             files_to_process.append(f"{doc[0]}.pdf")
 
     total_files = len(files_to_process)
@@ -287,14 +325,21 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                     print(f"   ✅ Indexed: {filename} ({original_filename}) -> PendingReview (awaiting signed metadata approval)")
                 else:
                     print(f"   ⚠️ Indexing returned None for {filename}")
+                    _mark_ingestion_failed(sop_id, filename, original_filename,
+                                           "The document's content could not be stored in the vector database.",
+                                           audit_context)
             else:
                 print(f"   ⚠️ No content extracted from {filename}")
+                _mark_ingestion_failed(sop_id, filename, original_filename,
+                                       "No text could be extracted from the document (e.g. unreadable scanned pages "
+                                       "or a processing error). Delete it and upload a readable PDF.",
+                                       audit_context)
 
         except Exception as e:
             print(f"   ❌ Failed to process {filename}: {e}")
             import traceback
             traceback.print_exc()
-            change_document_status(sop_id, "Failed")
+            _mark_ingestion_failed(sop_id, filename, original_filename, f"Processing error: {e}", audit_context)
             continue
 
     # 6. Finalize

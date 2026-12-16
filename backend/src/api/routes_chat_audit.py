@@ -424,3 +424,38 @@ async def export_audit_pdf(
         headers={"Content-Disposition": "attachment; filename=audit_trail.pdf"}
     )
 
+
+# ================= AUDIT TRAIL INTEGRITY CHECK =================
+
+@app.post("/audit/verify-chain")
+def verify_audit_chain_endpoint(request: Request, current_user: dict = Depends(get_current_user)):
+    """
+    Read-only check of the whole audit trail hash chain (same check as
+    `python -m src.audit.verify_chain`). The check itself is recorded in the audit trail.
+    """
+    if current_user['role'] not in ['FASA SUPER ADMIN', 'QA Operator', 'Admin']:
+        raise HTTPException(403, "Access Denied")
+
+    from src.audit.verify_chain import verify_audit_chain
+    try:
+        result = verify_audit_chain()
+    except Exception as e:
+        print(f"[ERROR] Audit chain check failed: {e}")
+        raise HTTPException(500, "The audit trail could not be read for the integrity check.")
+
+    log_audit_event(
+        event_category="AUDIT_ACCESS",
+        event_action="AUDIT_CHAIN_VERIFIED",
+        user_id=current_user['username'],
+        user_role=current_user['role'],
+        ip_address=request.client.host if request.client else None,
+        device_info=request.headers.get("User-Agent"),
+        details={
+            "result": "INTACT" if result["intact"] else "BROKEN",
+            "records_checked": result["total_records"],
+            "broken_links": result["broken_links"],
+            "first_broken_id": result["first_broken_id"],
+            "last_record_id": result["last_record_id"],
+        },
+    )
+    return result

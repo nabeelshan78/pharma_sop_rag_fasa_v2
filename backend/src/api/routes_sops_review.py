@@ -274,7 +274,7 @@ def _qdrant_set_sop_payload(sop_id: str, fields: dict) -> bool:
 
 # Document numbers that mean "unknown" — such documents are never treated as
 # versions of each other during approval.
-_UNKNOWN_DOC_NUMBERS = {"", "unknown", "unknown doc", "---", "-", "n/a", "na", "none", "null"}
+from src.auth.database import UNKNOWN_DOC_NUMBERS as _UNKNOWN_DOC_NUMBERS  # shared with the one-active-version index
 
 # --- MANDATORY METADATA FOR APPROVAL ---
 # Statuses whose metadata is reviewed/approved in the metadata window (Failed/Rejected are
@@ -348,6 +348,64 @@ def _parse_version_number(version) -> tuple:
         parts.pop()
     return tuple(parts)
 
+# --- FALLBACK VERSION ORDER (used ONLY when _parse_version_number sees two versions as equal) ---
+# _parse_version_number reads only the first dotted number, so e.g. "0-6" / "0-7" (both "0"),
+# "1-6" / "1-7" (both "1") and "Rev. A" / "Rev. B" (no number) look equal to it. For those
+# cases only, the full version text is compared part by part.
+_VERSION_PREFIX_RE = re.compile(
+    r"^\s*(?:revisione|revision|versione|version|edizione|edition|issue|vers|ver|rev|ed|v|r)"
+    r"(?:\s*[.:#]\s*|\s+|(?=\d))",
+    re.IGNORECASE,
+)
+
+def _version_tokens(version):
+    """
+    Version text as comparable parts, prefix removed: "Rev. 0-6" -> [0, 6], "Rev. B" -> ['b'],
+    "1.2a" -> [1, 2, 'a']. Numbers compare as numbers; revision letters (1-2 letters) compare
+    A < B < ... < Z < AA. Trailing zero parts are ignored ("1" = "1.0").
+    None if the text contains words (3+ letters) or nothing comparable.
+    """
+    text = _VERSION_PREFIX_RE.sub("", str(version or ""), count=1)
+    parts = re.findall(r"\d+|[^\W\d_]+", text)
+    if not parts:
+        return None
+    tokens = []
+    for p in parts:
+        if p.isdigit():
+            tokens.append((0, int(p)))
+        elif len(p) <= 2:
+            tokens.append((1, (len(p), p.lower())))
+        else:
+            return None
+    while tokens and tokens[-1] == (0, 0):
+        tokens.pop()
+    return tokens
+
+def _compare_versions(version, other):
+    """
+    1 if `version` is newer than `other`, -1 if older, 0 if the same version,
+    None if the order cannot be determined reliably.
+      1. The existing rule (_parse_version_number) decides whenever it sees a difference
+         (unchanged behaviour, e.g. 1.2 < 1.10, 3 < 4).
+      2. Only if it sees the two as equal: part-by-part comparison of the full text
+         ("0-6" < "0-7", "Rev. A" < "Rev. B"). Identical text = the same version.
+    """
+    a, b = _parse_version_number(version), _parse_version_number(other)
+    if a != b:
+        return 1 if a > b else -1
+    ta, tb = _version_tokens(version), _version_tokens(other)
+    if ta is None or tb is None:
+        same = " ".join(str(version or "").lower().split()) == " ".join(str(other or "").lower().split())
+        return 0 if same else None
+    for x, y in zip(ta, tb):
+        if x[0] != y[0]:
+            return None               # a number against a letter: no reliable order
+        if x != y:
+            return 1 if x > y else -1
+    if len(ta) == len(tb):
+        return 0
+    return 1 if len(ta) > len(tb) else -1
+
 def _plan_approval(sop_id: str, doc_number: str, version: str):
     """
     Decides the status a PendingReview document receives when its metadata is
@@ -355,27 +413,37 @@ def _plan_approval(sop_id: str, doc_number: str, version: str):
     ingestion pipeline applied before approval gating existed):
       - a newer approved version (Active/Inactive) of the same document exists -> 'Inactive'
       - otherwise -> 'Active', and older/equal Active versions are superseded.
+      - if the order against the ACTIVE version cannot be determined (see _compare_versions)
+        -> 'Inactive' and the active version stays active: an authorised user decides by
+        switching the versions manually (with justification, recorded in the audit trail).
     Only approved versions take part (PendingReview/Pending/Rejected/Failed are ignored).
     Reads the registry fresh, so several versions approved in one signing resolve correctly.
-    Returns (final_status, [registry rows of Active versions to supersede]).
+    Returns (final_status, [registry rows of Active versions to supersede],
+             [registry rows of Active versions whose order could not be determined]).
     """
     key = _doc_number_key(doc_number)
     if not key:
-        return "Active", []
+        return "Active", [], []
 
-    current_v = _parse_version_number(version)
     supersede = []
+    undetermined = []
     for sib in get_all_documents():
         # sib: (sop_id, original_filename, doc_number, title, version, status, ingested_at, file_hash)
         if sib[0] == sop_id or _doc_number_key(sib[2]) != key:
             continue
         if sib[5] not in ("Active", "Inactive"):
             continue
-        if _parse_version_number(sib[4]) > current_v:
-            return "Inactive", []          # a newer approved version already exists
+        order = _compare_versions(version, sib[4])
+        if order is not None and order < 0:
+            return "Inactive", [], []      # a newer approved version already exists
         if sib[5] == "Active":
-            supersede.append(sib)
-    return "Active", supersede
+            if order is None:
+                undetermined.append(sib)   # never replaced automatically
+            else:
+                supersede.append(sib)
+    if undetermined:
+        return "Inactive", [], undetermined
+    return "Active", supersede, []
 
 @app.put("/sops/metadata")
 async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest, current_user: dict = Depends(get_current_user)):
@@ -484,6 +552,17 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
             other_desc = f"{other[1]} (version {other[4]})" if other else clash[0]
             raise HTTPException(409, f"Document number '{item.doc_number}' is already used by the active document {other_desc}. Only one version of a document can be active — please correct the document number.")
 
+    # Active documents whose number changes are written together in one transaction (all or
+    # nothing), so numbers can be exchanged between Active documents without the database's
+    # one-active-version index refusing the intermediate state.
+    renumbered_ids = {item.sop_id for item in renumbered_active}
+    if renumbered_active:
+        from src.auth.database import update_documents_metadata_atomic
+        update_documents_metadata_atomic([
+            (item.sop_id, item.doc_number, item.title, item.version, docs_map[item.sop_id][5])
+            for item in renumbered_active
+        ])
+
     changed_count = 0
     reviewed_docs = []
     to_approve = []            # documents in 'PendingReview' -> approved in step 3
@@ -530,8 +609,10 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
             old_version == item.version):
             continue
 
-        # Update SQLite (status unchanged here; approval happens in step 3)
-        update_document_metadata(item.sop_id, item.doc_number, item.title, item.version, status)
+        # Update SQLite (status unchanged here; approval happens in step 3).
+        # Renumbered Active documents were already written together above.
+        if item.sop_id not in renumbered_ids:
+            update_document_metadata(item.sop_id, item.doc_number, item.title, item.version, status)
 
         # Update Qdrant payloads. For documents being approved, the metadata is written
         # together with their new status in step 3; for the others it is synced here
@@ -568,62 +649,119 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
     #   (b) only then is the approved document activated,
     #   (c) if (a) or (b) fails, the deactivated versions are restored and the approved
     #       document stays 'PendingReview' — so two versions are never Active together.
+    # Every status change goes vector store (Qdrant) first, then registry (SQLite). If the
+    # registry write fails, that vector store change is set back at once, so the two stores
+    # agree; the whole approval of that document is then rolled back (audit: SOP_APPROVAL_ROLLED_BACK).
     approvals = []
+    notices = []               # messages shown to the reviewer after signing
     activation_failed = []
     rollback_failed = []
+    stores_out_of_sync = []    # only if a set-back of the vector store itself failed
+
+    def _set_status_both(sop_id: str, new_status: str, previous_status: str, extra_fields: dict = None):
+        """
+        Vector store first, then registry. Returns (changed, error):
+        changed=True only if BOTH stores now hold new_status. If the registry write fails,
+        the vector store is set back to previous_status (if that also fails, the document is
+        listed in stores_out_of_sync; the registry - which decides retrieval - is unchanged).
+        """
+        if not _qdrant_set_sop_payload(sop_id, {"status": new_status, **(extra_fields or {})}):
+            return False, "vector database could not be updated"
+        try:
+            change_document_status(sop_id, new_status)
+            return True, None
+        except Exception as e:
+            print(f"[ERROR] Registry status update failed for {sop_id} ({previous_status} -> {new_status}): {e}")
+            if not _qdrant_set_sop_payload(sop_id, {"status": previous_status}):
+                stores_out_of_sync.append(sop_id)
+            return False, f"registry could not be updated ({e})"
+
     for item, doc in to_approve:
-        final_status, superseded = _plan_approval(item.sop_id, item.doc_number, item.version)
+        final_status, superseded, undetermined = _plan_approval(item.sop_id, item.doc_number, item.version)
 
-        # (a) Deactivate the superseded version(s) first (vector store, then registry)
+        # (a) Deactivate the superseded version(s) first
         deactivated = []
-        sibling_failed = False
+        failure = None
         for sib in superseded:
-            if _qdrant_set_sop_payload(sib[0], {"status": "Inactive"}):
-                change_document_status(sib[0], "Inactive")
-                deactivated.append(sib)
-            else:
-                sibling_failed = True
+            changed, error = _set_status_both(sib[0], "Inactive", "Active")
+            if not changed:
+                failure = f"Previous version {sib[4]} ({sib[1]}) could not be deactivated: {error}"
                 break
+            deactivated.append(sib)
 
-        # (b) Vector store first: a document is only recorded as Active once its chunks
-        #     are actually retrievable. If this fails, it stays 'PendingReview'.
-        activated = (not sibling_failed) and _qdrant_set_sop_payload(item.sop_id, {
-            "status": final_status,
-            "document_number": item.doc_number,
-            "sop_title": item.title,
-            "version_number": item.version
-        })
+        # (b) Then the approved document (vector store first: it is only recorded as
+        #     Active once its chunks are actually retrievable). On failure it stays 'PendingReview'.
+        if failure is None:
+            changed, error = _set_status_both(item.sop_id, final_status, "PendingReview", {
+                "document_number": item.doc_number,
+                "sop_title": item.title,
+                "version_number": item.version
+            })
+            if not changed:
+                failure = f"Approved document could not be set to {final_status}: {error}"
 
-        if not activated:
+        if failure is not None:
             # (c) Restore the previously approved version(s) so the SOP stays available
-            for sib in deactivated:
-                if _qdrant_set_sop_payload(sib[0], {"status": "Active"}):
-                    change_document_status(sib[0], "Active")
-                else:
-                    # Stays Inactive in BOTH stores (consistent; never two Active versions).
-                    rollback_failed.append(sib[0])
-                    log_audit_event(
-                        event_category="SOP",
-                        event_action="AUTO_VERSION_DEACTIVATION",
-                        user_id=current_user['username'],
-                        user_role=current_user['role'],
-                        ip_address=ip_address,
-                        device_info=device_info,
-                        previous_value="Active",
-                        new_value="Inactive",
-                        justification="Approval of a newer version could not be completed and the previous version could not be restored (vector database unavailable).",
-                        details=json.dumps({
-                            "sop_id": sib[0],
-                            "original_filename": sib[1],
-                            "version": sib[4],
-                            "pending_sop_id": item.sop_id,
-                            "action_required": "Re-activate this version or sign the pending approval again once the system is available."
-                        })
-                    )
+            restored = []
+            for sib in reversed(deactivated):
+                changed, _ = _set_status_both(sib[0], "Active", "Inactive")
+                if changed:
+                    restored.append(sib[0])
+                    continue
+                # Stays Inactive (never two Active versions).
+                rollback_failed.append(sib[0])
+                log_audit_event(
+                    event_category="SOP",
+                    event_action="AUTO_VERSION_DEACTIVATION",
+                    user_id=current_user['username'],
+                    user_role=current_user['role'],
+                    ip_address=ip_address,
+                    device_info=device_info,
+                    previous_value="Active",
+                    new_value="Inactive",
+                    justification="Approval of a newer version could not be completed and the previous version could not be restored (database unavailable).",
+                    details=json.dumps({
+                        "sop_id": sib[0],
+                        "original_filename": sib[1],
+                        "version": sib[4],
+                        "pending_sop_id": item.sop_id,
+                        "action_required": "Re-activate this version or sign the pending approval again once the system is available."
+                    })
+                )
+            log_audit_event(
+                event_category="SOP",
+                event_action="SOP_APPROVAL_ROLLED_BACK",
+                user_id=current_user['username'],
+                user_role=current_user['role'],
+                ip_address=ip_address,
+                device_info=device_info,
+                previous_value="PendingReview",
+                new_value="PendingReview",
+                justification=justification,
+                details=json.dumps({
+                    "sop_id": item.sop_id,
+                    "original_filename": doc[1],
+                    "doc_number": item.doc_number,
+                    "version": item.version,
+                    "reason": failure,
+                    "previous_versions_restored": restored,
+                    "previous_versions_not_restored": [s for s in rollback_failed if s in {d[0] for d in deactivated}],
+                })
+            )
             activation_failed.append(item.sop_id)
             continue
 
-        change_document_status(item.sop_id, final_status)
+        if undetermined:
+            active_desc = ", ".join(f"version {u[4]} ({u[1]})" for u in undetermined)
+            approval_note = (f"Inactive because the version order against the active {active_desc} could not be "
+                             f"determined. The active version was kept; activate this version manually if it is the newer one.")
+            notices.append(f"{item.doc_number} version {item.version} ({doc[1]}) was approved as Inactive: its order "
+                           f"against the active {active_desc} could not be determined, so the active version was kept. "
+                           f"If this is the newer version, deactivate the active one and activate this one in the SOP list.")
+        elif final_status == "Inactive":
+            approval_note = "Inactive because a newer approved version exists"
+        else:
+            approval_note = "Available for AI retrieval"
 
         log_audit_event(
             event_category="SOP",
@@ -642,7 +780,10 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
                 "title": item.title,
                 "version": item.version,
                 "approval": "Metadata verified and approved with electronic signature",
-                "note": "Inactive because a newer approved version exists" if final_status == "Inactive" else "Available for AI retrieval"
+                "note": approval_note,
+                **({"version_order_undetermined": [
+                    {"sop_id": u[0], "original_filename": u[1], "version": u[4]} for u in undetermined
+                ]} if undetermined else {})
             })
         )
 
@@ -687,6 +828,8 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
         finalize_details["activation_failed"] = activation_failed
     if rollback_failed:
         finalize_details["rollback_failed"] = rollback_failed
+    if stores_out_of_sync:
+        finalize_details["stores_out_of_sync"] = stores_out_of_sync
     if vector_sync_failed:
         finalize_details["vector_sync_failed"] = vector_sync_failed
 
@@ -720,18 +863,23 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
 
     if activation_failed:
         # Nothing was lost: these documents simply remain in PendingReview (not retrievable).
-        msg = (f"Metadata was signed, but {len(activation_failed)} document(s) could not be activated because the "
-               f"vector database is unavailable. They remain in Pending Review — please sign again once the system is available.")
+        msg = (f"Metadata was signed, but {len(activation_failed)} document(s) could not be activated because a database "
+               f"update failed, so their approval was rolled back. They remain in Pending Review — please sign again once the system is available.")
         if rollback_failed:
             msg += f" Warning: {len(rollback_failed)} previously active version(s) could not be restored and are now Inactive (see the audit trail)."
         else:
             msg += " The previously approved versions remain active."
+        if stores_out_of_sync:
+            msg += f" Warning: {len(stores_out_of_sync)} document(s) could not be fully re-synchronised between the databases (see the audit trail)."
+        if notices:
+            msg += " Note: " + " ".join(notices)
         raise HTTPException(503, msg)
 
     return {
         "status": "success",
         "updated_count": changed_count,
         "reviewed_count": len(reviewed_docs),
-        "approved_count": len(approvals)
+        "approved_count": len(approvals),
+        "notices": notices
     }
 

@@ -19,6 +19,73 @@ from src.config import CFG
 # Symptom-triggered fallback ("repair mode"). Its helpers make exactly the original calls when repair mode is off.
 from . import structure_repair as _repair
 
+# =========================================================================
+# ZERO-CONTENT FALLBACK: OCR WITHOUT PDF FORM FIELDS
+# =========================================================================
+# For OCR, a page area is rendered as an image (pdfplumber .to_image). pdfplumber also
+# paints the PDF's form fields (AcroForm widgets). Some stamping tools ("uncontrolled
+# copy ... Printed on ...") leave full-page form fields with a WHITE background, which
+# then cover a scanned page completely: OCR receives a blank image and the document
+# yields no content. ONLY for a document that produced no content at all, it is
+# processed once more with the OCR areas rendered without form fields (same area,
+# same resolution). Per thread (ContextVar); when off, the original call is made.
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_OCR_WITHOUT_FORM_FIELDS = ContextVar("fasa_ocr_without_form_fields", default=False)
+
+
+def is_ocr_without_form_fields() -> bool:
+    return _OCR_WITHOUT_FORM_FIELDS.get()
+
+
+@contextmanager
+def ocr_without_form_fields():
+    token = _OCR_WITHOUT_FORM_FIELDS.set(True)
+    try:
+        yield
+    finally:
+        _OCR_WITHOUT_FORM_FIELDS.reset(token)
+
+
+def _render_for_ocr(pl_page, resolution: int = 300):
+    """
+    Image of a pdfplumber page (or cropped page area) for OCR.
+    Normal mode: exactly the original call (pdfplumber .to_image(...).original).
+    Fallback mode: the page is rendered by the same engine (pdfium) with the same
+    settings but WITHOUT form fields, then cropped by pdfplumber itself (PageImage),
+    so the area and size are identical to the normal render.
+    """
+    if not _OCR_WITHOUT_FORM_FIELDS.get():
+        return pl_page.to_image(resolution=resolution).original
+
+    import pypdfium2
+    from pdfplumber.display import PageImage
+
+    src = pl_page.pdf.path or pl_page.pdf.stream
+    if not pl_page.pdf.path:
+        src.seek(0)
+    pdfium_doc = pypdfium2.PdfDocument(src, password=pl_page.pdf.password)  # no init_forms()
+    try:
+        full_page = pdfium_doc.get_page(pl_page.page_number - 1).render(
+            scale=resolution / 72,
+            no_smoothtext=True,
+            no_smoothpath=True,
+            no_smoothimage=True,
+            prefer_bgrx=True,
+        ).to_pil().convert("RGB")
+    finally:
+        pdfium_doc.close()
+    return PageImage(pl_page, original=full_page, resolution=resolution).original
+
+
+def _pdf_has_images(pdf_path: str) -> bool:
+    try:
+        with pdfplumber.open(pdf_path) as pdf:
+            return any(page.images for page in pdf.pages)
+    except Exception:
+        return False
+
 # Centralized Tesseract path resolution (supports Docker, custom installs, Windows default)
 _tesseract_path = CFG.resolve_tesseract_cmd()
 if _tesseract_path:
@@ -168,6 +235,10 @@ class BaseSOPProcessor:
             # Traceability: this document was structured by the repair-mode fallback (never embedded)
             node_metadata["structure_repair"] = "applied"
             excluded_embed_keys.append("structure_repair")
+        if is_ocr_without_form_fields():
+            # Traceability: scanned pages were read by the zero-content OCR fallback (never embedded)
+            node_metadata["ocr_fallback"] = "form_fields_not_rendered"
+            excluded_embed_keys.append("ocr_fallback")
 
         # 2. Build the node with surgical exclusion lists
         node = TextNode(
@@ -481,7 +552,7 @@ class BaseSOPProcessor:
                 )
                 try:
                     img_crop = safe_page.crop(crop_box)
-                    pil_img = img_crop.to_image(resolution=300).original
+                    pil_img = _render_for_ocr(img_crop, resolution=300)
                     # Target OCR ONLY to this specific image box
                     ocr_text = pytesseract.image_to_string(
                         pil_img, 
@@ -605,6 +676,23 @@ class BaseSOPProcessor:
         """
         page_nodes, page_dict, strategy, section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
 
+        # ZERO-CONTENT FALLBACK (see ocr_without_form_fields): only for a document that
+        # produced NO content and contains images. The result is used only if it has content.
+        forms_fallback_used = False
+        if not page_nodes and not is_ocr_without_form_fields() and _pdf_has_images(pdf_path):
+            print("      [OCR Fallback] No content extracted -> re-processing with OCR images rendered without PDF form fields...")
+            try:
+                with ocr_without_form_fields():
+                    f_result = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+                if f_result[0]:
+                    print(f"      [OCR Fallback] ✅ Content recovered: {len(f_result[0])} chunks.")
+                    page_nodes, page_dict, strategy, section_count = f_result
+                    forms_fallback_used = True
+                else:
+                    print("      [OCR Fallback] Still no content -> keeping the original (empty) result.")
+            except Exception as e:
+                print(f"      [OCR Fallback] Failed ({e}) -> keeping the original (empty) result.")
+
         if _repair.is_repair_mode():
             return page_nodes
 
@@ -615,7 +703,12 @@ class BaseSOPProcessor:
         print(f"      [Repair] Structure symptoms found {symptoms} -> re-processing this document in repair mode...")
         try:
             with _repair.repair_mode():
-                r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+                if forms_fallback_used:
+                    # the repair pass must read the scanned pages the same way
+                    with ocr_without_form_fields():
+                        r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+                else:
+                    r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
             r_symptoms = _repair.count_structure_symptoms(r_page_dict)
             if r_nodes and r_symptoms["total"] < symptoms["total"] and r_section_count >= section_count:
                 print(
@@ -647,7 +740,7 @@ class BaseSOPProcessor:
 
                     if not page_text_temp:
                         print(f"      [*] Page 1 appears to be an image. Running OCR...")
-                        pil_img = page.to_image(resolution=300).original
+                        pil_img = _render_for_ocr(page, resolution=300)
                         page_text_temp = pytesseract.image_to_string(pil_img).strip()
                     
                     # The Gatekeeper Decision

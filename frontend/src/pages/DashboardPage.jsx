@@ -173,6 +173,9 @@ const DashboardPage = () => {
       // Show the backend's reason (e.g. vector database unavailable -> nothing was deleted)
       const detail = e.response?.data?.detail;
       toast.error(typeof detail === 'string' && detail ? detail : "Failed to delete SOP", { duration: 6000 });
+      // A partly completed deletion leaves the document listed as 'Deleting': show it
+      loadFiles();
+      if (selectedSop?.filename === sop_id) setSelectedSop(null);
     }
   };
 
@@ -636,6 +639,11 @@ const DashboardPage = () => {
                   <div className="p-3 bg-indigo-50 rounded-lg border border-indigo-200 text-xs text-indigo-800">
                     <span className="font-bold block mb-1">🔒 Pending metadata review.</span>
                     This document is not available to the AI. It becomes Active only when its metadata is approved with an electronic signature in the Verify Extracted Metadata window.
+                  </div>
+                ) : selectedSop.status === 'Deleting' ? (
+                  <div className="p-3 bg-red-50 rounded-lg border border-red-200 text-xs text-red-800">
+                    <span className="font-bold block mb-1">⚠️ Deletion not completed.</span>
+                    This document is no longer available to the AI. Its deletion was interrupted — click Delete again to finish removing it.
                   </div>
                 ) : (
                   <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-800">

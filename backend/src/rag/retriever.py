@@ -1,10 +1,10 @@
 from typing import Dict, Any, List, Optional
 # LlamaIndex Core
 from llama_index.core import VectorStoreIndex, get_response_synthesizer
-from llama_index.core.retrievers import VectorIndexRetriever
+from llama_index.core.retrievers import VectorIndexRetriever, BaseRetriever
 from llama_index.core.query_engine import RetrieverQueryEngine
 from llama_index.core.postprocessor.types import BaseNodePostprocessor
-from llama_index.core.schema import NodeWithScore, QueryBundle
+from llama_index.core.schema import NodeWithScore, QueryBundle, MetadataMode
 from llama_index.core.vector_stores import MetadataFilters, MetadataFilter
 from llama_index.core.postprocessor import SentenceTransformerRerank
 from src.rag.generator import LLMGenerator
@@ -21,6 +21,7 @@ from src.config import CFG
 from typing import Dict, Any, List, Optional
 import re
 import string
+import contextvars
 import os
 import datetime
 from src.utils.cleaner import clean_llm_response, clean_section_title
@@ -102,8 +103,39 @@ from src.utils.cleaner import clean_llm_response, clean_section_title
 #         return nodes
 
 
+# --- Debug file names (System Config debug switch) ---
+# <request id>__<step>__<bare question>.txt  e.g.
+#   20261216_142305_123_a1b2__1_pre_rerank__what_is_the_password_policy.txt
+# The three files of one question share the request id, sort in pipeline order, and two
+# questions asked in the same second never overwrite each other.
+_DEBUG_REQUEST_ID = contextvars.ContextVar("fasa_debug_request_id", default="")
+
+def _new_debug_request_id() -> str:
+    import uuid
+    return datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3] + "_" + uuid.uuid4().hex[:4]
+
+def _debug_file_path(step: str, query_bundle) -> str:
+    request_id = _DEBUG_REQUEST_ID.get() or _new_debug_request_id()
+    question = _RERANK_QUESTION.get()  # the bare question of this request
+    if not question:
+        question = query_bundle.query_str if query_bundle else "unknown_query"
+        question = question.split("USER QUESTION:", 1)[-1]
+    safe_question = re.sub(r"[^\w-]+", "_", question).strip("_")[:60] or "question"
+    return os.path.join(CFG.RETRIEVAL_DEBUG_DIR, f"{request_id}__{step}__{safe_question}.txt")
+
+
 class PreRerankDebugDumper(BaseNodePostprocessor):
+    """Debug only (System Config debug switch): all candidates BEFORE reranking. Never breaks a query."""
     def _postprocess_nodes(
+        self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
+    ) -> List[NodeWithScore]:
+        try:
+            self._write(nodes, query_bundle)
+        except Exception as e:
+            print(f"[WARN] Pre-rerank debug file not written: {e}")
+        return nodes
+
+    def _write(
         self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
     ) -> List[NodeWithScore]:
         from src.auth.database import get_config as _get_config
@@ -113,12 +145,8 @@ class PreRerankDebugDumper(BaseNodePostprocessor):
             
         os.makedirs(CFG.RETRIEVAL_DEBUG_DIR, exist_ok=True)
         
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         query_str = query_bundle.query_str if query_bundle else "unknown_query"
-        safe_query = re.sub(r'[^a-zA-Z0-9_-]', '_', query_str)[:50]
-        
-        filename = f"{timestamp}_pre_rerank_{safe_query}.txt"
-        filepath = os.path.join(CFG.RETRIEVAL_DEBUG_DIR, filename)
+        filepath = _debug_file_path("1_pre_rerank", query_bundle)
         
         with open(filepath, "w", encoding="utf-8") as f:
             # Output search context
@@ -173,7 +201,17 @@ class PreRerankDebugDumper(BaseNodePostprocessor):
 
         
 class PostRerankDebugDumper(BaseNodePostprocessor):
+    """Debug only (System Config debug switch): the chunks kept AFTER reranking. Never breaks a query."""
     def _postprocess_nodes(
+        self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
+    ) -> List[NodeWithScore]:
+        try:
+            self._write(nodes, query_bundle)
+        except Exception as e:
+            print(f"[WARN] Post-rerank debug file not written: {e}")
+        return nodes
+
+    def _write(
         self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
     ) -> List[NodeWithScore]:
         from src.auth.database import get_config as _get_config
@@ -183,12 +221,8 @@ class PostRerankDebugDumper(BaseNodePostprocessor):
             
         os.makedirs(CFG.RETRIEVAL_DEBUG_DIR, exist_ok=True)
         
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         query_str = query_bundle.query_str if query_bundle else "unknown_query"
-        safe_query = re.sub(r'[^a-zA-Z0-9_-]', '_', query_str)[:50]
-        
-        filename = f"{timestamp}_post_rerank_{safe_query}.txt"
-        filepath = os.path.join(CFG.RETRIEVAL_DEBUG_DIR, filename)
+        filepath = _debug_file_path("2_post_rerank", query_bundle)
         
         with open(filepath, "w", encoding="utf-8") as f:
             # Output search context
@@ -242,38 +276,316 @@ class PostRerankDebugDumper(BaseNodePostprocessor):
         return nodes
 
 
+class RegistryUnavailableError(Exception):
+    """The SOP registry (SQLite) could not be read, so no document content may be used."""
+
+
+REGISTRY_UNAVAILABLE_ANSWER = (
+    "The SOP registry could not be verified, so no document content was used to answer. "
+    "Please try again in a moment or contact an administrator."
+)
+
+
+class FinalContextDebugDumper(BaseNodePostprocessor):
+    """
+    Debug only (System Config debug switch): the context EXACTLY as the AI receives it,
+    after duplicates are merged, child chunks replaced by their section, [Source N] numbers
+    and DOCUMENT lines added (the AI sees only this text, no metadata). Never breaks a query.
+    """
+    def _postprocess_nodes(
+        self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
+    ) -> List[NodeWithScore]:
+        try:
+            from src.auth.database import get_config as _get_config
+            if (_get_config('debug_save_chunks') or 'true').lower() != 'true':
+                return nodes
+            os.makedirs(CFG.RETRIEVAL_DEBUG_DIR, exist_ok=True)
+            query_str = query_bundle.query_str if query_bundle else "unknown_query"
+            filepath = _debug_file_path("3_final_context", query_bundle)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(f"QUESTION AS SENT TO THE AI:\n{query_str}\n\n")
+                f.write(f"CONTEXT BLOCKS GIVEN TO THE AI: {len(nodes)}\n")
+                f.write("(inserted as {context_str} into the main system prompt shown in AI Tuning)\n")
+                f.write("=" * 80 + "\n")
+                for n in nodes:
+                    f.write(n.node.get_content(metadata_mode=MetadataMode.LLM))
+        except Exception as e:
+            print(f"[WARN] Final-context debug file not written: {e}")
+        return nodes
+
+
 def filter_nodes_by_registry_status(nodes: List[NodeWithScore]) -> List[NodeWithScore]:
     """
-    SAFETY NET (SQLite registry = source of truth): keeps only chunks whose document is
-    'Active' in the SQLite registry. Qdrant already filters on its own status payload; this
-    second check guarantees the AI never reads a document that is Inactive, PendingReview or
-    deleted in the registry, even if the vector store ever disagrees with it (e.g. a failed
-    Qdrant update or an incomplete deletion).
-    Chunks without a sop_id cannot be checked and are kept (unchanged behaviour). If the
-    registry cannot be read, the nodes are returned unchanged (Qdrant's filter still applies).
+    SAFETY NET (SQLite registry = source of truth), FAIL-CLOSED: keeps only chunks whose
+    document is verified as 'Active' in the SQLite registry. Qdrant already filters on its
+    own status payload; this second check guarantees the AI never reads a document that is
+    Inactive, PendingReview or deleted in the registry, even if the vector store ever
+    disagrees with it (e.g. a failed Qdrant update or an incomplete deletion).
+      - Chunks without a sop_id cannot be verified and are excluded.
+      - If the registry cannot be read, NOTHING is used: RegistryUnavailableError is raised
+        (logged here; the chat answers with REGISTRY_UNAVAILABLE_ANSWER).
     """
     if not nodes:
         return nodes
-    sop_ids = {n.node.metadata.get("sop_id") for n in nodes if n.node.metadata.get("sop_id")}
-    if not sop_ids:
-        return nodes
+
+    unverifiable = [n for n in nodes if not n.node.metadata.get("sop_id")]
+    if unverifiable:
+        print(f"[WARN] Registry safety net: excluded {len(unverifiable)} chunk(s) without a document id (cannot be verified).")
+    nodes = [n for n in nodes if n.node.metadata.get("sop_id")]
+    if not nodes:
+        return []
+
+    sop_ids = {n.node.metadata.get("sop_id") for n in nodes}
     try:
         from src.auth.database import get_document_statuses
         statuses = get_document_statuses(list(sop_ids))
     except Exception as e:
-        print(f"[WARN] Registry status check skipped (registry unavailable): {e}")
-        return nodes
+        print(f"[ERROR] REGISTRY CHECK FAILED: the SOP registry could not be read ({e}). "
+              f"No document content was used ({len(nodes)} chunk(s) withheld).")
+        try:
+            from src.audit.logger import log_audit_event
+            log_audit_event(
+                event_category="SYSTEM",
+                event_action="REGISTRY_CHECK_FAILED",
+                details={"error": str(e)[:500], "chunks_withheld": len(nodes)},
+            )
+        except Exception as audit_error:
+            print(f"[ERROR] REGISTRY CHECK FAILED could not be written to the audit trail: {audit_error}")
+        raise RegistryUnavailableError(str(e)) from e
 
     kept, dropped = [], set()
     for n in nodes:
         sop_id = n.node.metadata.get("sop_id")
-        if not sop_id or statuses.get(sop_id) == "Active":
+        if statuses.get(sop_id) == "Active":
             kept.append(n)
         else:
             dropped.add(f"{sop_id}={statuses.get(sop_id, 'not in registry')}")
     if dropped:
         print(f"[WARN] Registry safety net: excluded chunks of non-active documents: {', '.join(sorted(dropped))}")
     return kept
+
+
+# =============================================================================
+# REGISTERED DOCUMENT DETAILS (SOP list = source of truth for number / title / version)
+# =============================================================================
+# Values that mean "not provided" (same idea as the metadata review window).
+_EMPTY_DOC_VALUES = {
+    "", "unknown", "unknown doc", "unknown document", "unknown title", "unknown sop",
+    "untitled", "-", "--", "---", "n/a", "na", "n.a.", "none", "null", "tbd", "?"
+}
+
+def _clean_doc_value(value) -> str:
+    """One-line, trimmed value; '' for empty/placeholder values."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return "" if text.lower() in _EMPTY_DOC_VALUES else text
+
+
+def _registered_document_details(sop_ids) -> Dict[str, tuple]:
+    """{sop_id: (doc_number, title, version)} from the SOP list. {} if it cannot be read."""
+    details = {}
+    for sop_id in dict.fromkeys(s for s in sop_ids if s):
+        try:
+            row = get_document_by_sop_id(sop_id)
+        except Exception as e:
+            print(f"[WARN] Document header: could not read the SOP list for {sop_id}: {e}")
+            continue
+        if row:
+            # row: (sop_id, original_filename, doc_number, title, version, status, ingested_at)
+            details[sop_id] = (row[2], row[3], row[4])
+    return details
+
+
+def _document_header_line(meta: dict, registered: Dict[str, tuple]) -> str:
+    """
+    'DOCUMENT: <number> | Registered title: <title> | Version: <version>' for a context block.
+    Uses the SOP list values; falls back to the chunk's stored values only if the document
+    cannot be read from the SOP list. Returns '' when nothing is known.
+    """
+    reg = registered.get(meta.get("sop_id")) if meta.get("sop_id") else None
+    if reg:
+        number, title, version = (_clean_doc_value(v) for v in reg)
+    else:
+        number = _clean_doc_value(meta.get("doc_number") or meta.get("document_number"))
+        title = _clean_doc_value(meta.get("sop_title"))
+        version = _clean_doc_value(meta.get("version_number"))
+    parts = []
+    if number:
+        parts.append(number)
+    if title:
+        parts.append(f"Registered title: {title}")
+    if version:
+        parts.append(f"Version: {version}")
+    return f"DOCUMENT: {' | '.join(parts)}" if parts else ""
+
+
+# =============================================================================
+# DOCUMENT-NUMBER-AWARE RETRIEVAL
+# =============================================================================
+# The document number is not part of the searchable text, so a question such as
+# "what is the title of PROC-000003?" may not retrieve that document. When a question names
+# a registered Active document number, that document is searched as well and one of the
+# final context blocks is reserved for it. Questions without a document number: unchanged.
+# The targets of the current question (set in FASAEngine.query, per request/thread).
+_DOC_TARGETS: contextvars.ContextVar = contextvars.ContextVar("fasa_doc_targets", default=())
+# The bare question of the current request (used by the reranker only if RERANK_WITH_CLEAN_QUESTION).
+_RERANK_QUESTION: contextvars.ContextVar = contextvars.ContextVar("fasa_rerank_question", default="")
+
+_DOC_NUM_SEP = r"[\s\-_./]"
+
+def _doc_number_regex(doc_number: str):
+    """
+    Pattern matching a document number in free text: case-insensitive, separators
+    (space - _ . /) interchangeable ("PROC-000003" = "proc 000003" = "PROC000003").
+    Between two letter parts or two digit parts a separator is still required, so
+    "AB-12-3" does not match "AB-123". It does not match inside a longer code
+    ("PROC-000003" does not match "PROC-0000031" or "XPROC-000003").
+    """
+    parts = [p for p in re.split(rf"{_DOC_NUM_SEP}+", doc_number.strip()) if p]
+    if not parts:
+        return None
+    body = re.escape(parts[0])
+    for prev, nxt in zip(parts, parts[1:]):
+        same_kind = (prev[-1].isdigit() and nxt[0].isdigit()) or (prev[-1].isalpha() and nxt[0].isalpha())
+        body += (f"{_DOC_NUM_SEP}+" if same_kind else f"{_DOC_NUM_SEP}*") + re.escape(nxt)
+    return re.compile(
+        rf"(?<![^\W_])(?<![^\W_][\-_]){body}(?![^\W_])(?![\-_][^\W_])",
+        re.IGNORECASE,
+    )
+
+
+def find_registered_doc_numbers(texts) -> List[str]:
+    """
+    sop_ids of the registered ACTIVE documents whose document number appears in the texts.
+    Overlapping matches keep the longest number. Empty list if the SOP list cannot be read.
+    """
+    texts = [t for t in dict.fromkeys(texts) if t and t.strip()]
+    if not texts:
+        return []
+    try:
+        from src.auth.database import get_all_documents
+        docs = get_all_documents()
+    except Exception as e:
+        print(f"[WARN] Document-number search skipped (SOP list unavailable): {e}")
+        return []
+
+    # doc_number -> sop_ids of its Active version(s)
+    active_numbers: Dict[str, List[str]] = {}
+    for d in docs:
+        # d: (sop_id, original_filename, doc_number, title, version, status, ingested_at, file_hash)
+        number = _clean_doc_value(d[2])
+        alnum = re.sub(r"[^0-9A-Za-z]", "", number)
+        # Real document codes only: at least 3 characters with a letter AND a digit, so plain
+        # numbers such as "2023" or "001" in a question never select a document.
+        if d[5] != "Active" or len(alnum) < 3 or not re.search(r"\d", alnum) or not re.search(r"[A-Za-z]", alnum):
+            continue
+        active_numbers.setdefault(number, []).append(d[0])
+
+    matches = []  # (text_index, start, end, doc_number)
+    for number in active_numbers:
+        pattern = _doc_number_regex(number)
+        if not pattern:
+            continue
+        for t_idx, text in enumerate(texts):
+            for m in pattern.finditer(text):
+                matches.append((t_idx, m.start(), m.end(), number))
+
+    # Longest match first; drop matches overlapping an accepted one in the same text.
+    matches.sort(key=lambda x: (x[0], -(x[2] - x[1]), x[1]))
+    accepted, found = [], []
+    for t_idx, start, end, number in matches:
+        if any(a[0] == t_idx and start < a[2] and a[1] < end for a in accepted):
+            continue
+        accepted.append((t_idx, start, end))
+        for sop_id in active_numbers[number]:
+            if sop_id not in found:
+                found.append(sop_id)
+    return found
+
+
+class DocNumberAwareRetriever(BaseRetriever):
+    """
+    Normal hybrid retrieval (unchanged). Only when the question names a registered Active
+    document number: the same search is also run inside that document and its results are
+    added to the normal candidates (duplicates removed). Nothing is replaced.
+    """
+    def __init__(self, base_retriever, index, top_k: int, alpha: float):
+        super().__init__()
+        self._base = base_retriever
+        self._index = index
+        self._top_k = top_k
+        self._alpha = alpha
+
+    def _retrieve(self, query_bundle: QueryBundle) -> List[NodeWithScore]:
+        nodes = self._base.retrieve(query_bundle)
+        targets = _DOC_TARGETS.get()
+        if not targets:
+            return nodes
+
+        seen = {n.node.node_id for n in nodes}
+        added = 0
+        for sop_id in targets:
+            doc_retriever = self._index.as_retriever(
+                similarity_top_k=self._top_k,
+                vector_store_query_mode="hybrid",
+                alpha=self._alpha,
+                filters=MetadataFilters(filters=[
+                    MetadataFilter(key="status", value="Active"),
+                    MetadataFilter(key="sop_id", value=sop_id),
+                ]),
+            )
+            try:
+                extra = doc_retriever.retrieve(query_bundle)
+            except Exception as e:
+                print(f"[WARN] Document-number search failed for {sop_id}: {e}")
+                continue
+            for n in extra:
+                if n.node.node_id not in seen:
+                    seen.add(n.node.node_id)
+                    nodes.append(n)
+                    added += 1
+        print(f"🔎 Document-number search: {len(targets)} document(s) named in the question, {added} extra candidate chunk(s) added.")
+        return nodes
+
+
+class DocTargetAwareRerank(BaseNodePostprocessor):
+    """
+    Runs the reranker exactly as before. Only when the question names a registered document
+    number and none of that document's chunks made the final top_n: its best reranked chunk
+    replaces the lowest-ranked chunk of another document (the number of blocks stays top_n).
+    """
+    reranker: Any = None
+
+    def _postprocess_nodes(
+        self, nodes: List[NodeWithScore], query_bundle: Optional[QueryBundle] = None
+    ) -> List[NodeWithScore]:
+        # Optional (CFG.RERANK_WITH_CLEAN_QUESTION, off by default): score the chunks against the
+        # bare question, without the reply-language instruction. The AI still gets the full text.
+        clean_question = _RERANK_QUESTION.get()
+        if getattr(CFG, "RERANK_WITH_CLEAN_QUESTION", False) and clean_question.strip():
+            query_bundle = QueryBundle(query_str=clean_question)
+
+        ranked = self.reranker.postprocess_nodes(nodes, query_bundle=query_bundle)
+        targets = _DOC_TARGETS.get()
+        if not targets or not ranked:
+            return ranked
+
+        ranked = list(ranked)
+        for sop_id in targets:
+            if any(n.node.metadata.get("sop_id") == sop_id for n in ranked):
+                continue
+            candidates = [n for n in nodes if n.node.metadata.get("sop_id") == sop_id]
+            if not candidates:
+                continue
+            best = self.reranker.postprocess_nodes(candidates, query_bundle=query_bundle)
+            if not best:
+                continue
+            for i in range(len(ranked) - 1, -1, -1):
+                if ranked[i].node.metadata.get("sop_id") not in targets:
+                    print(f"🔎 Document-number search: kept 1 block for {sop_id} (replaced rank {i + 1}).")
+                    ranked[i] = best[0]
+                    break
+        ranked.sort(key=lambda n: n.score if n.score is not None else float("-inf"), reverse=True)
+        return ranked
 
 
 class RegistryStatusFilter(BaseNodePostprocessor):
@@ -326,6 +638,13 @@ class ParentContextRestorer(BaseNodePostprocessor):
         # --- PHASE 2: ID INJECTION & CONTEXT RESTORATION ---
         final_nodes = []
         
+        # Registered number / title / version of each document (read once per question)
+        header_enabled = getattr(CFG, "CONTEXT_DOCUMENT_HEADER", False)
+        registered = (
+            _registered_document_details(n.node.metadata.get("sop_id") for n in deduped_nodes)
+            if header_enabled else {}
+        )
+
         for index, node_w_score in enumerate(deduped_nodes):
             node = node_w_score.node
             
@@ -343,10 +662,15 @@ class ParentContextRestorer(BaseNodePostprocessor):
                 # This prevents the LLM from seeing "search_document: " in every block
                 content = node.text.replace("search_document: ", "", 1).strip()
 
+            # One line with the document's registered number / title / version
+            header_line = _document_header_line(node.metadata, registered) if header_enabled else ""
+            document_line = f"{header_line}\n" if header_line else ""
+
             # Format the block for the LLM
             formatted_context = (
                 f"--- BLOCK START ---\n"
                 f"CITATION_ID_TO_USE: {simple_id}\n"
+                f"{document_line}"
                 f"CONTENT:\n"
                 f"{content}\n"
                 f"--- BLOCK END ---\n\n"
@@ -546,6 +870,10 @@ class FASAEngine:
             alpha=retrieval_alpha,
             filters=active_filter 
         )
+        # Adds the named document's chunks only when the question contains a registered
+        # Active document number; otherwise returns exactly the normal results.
+        if getattr(CFG, "DOC_NUMBER_AWARE_RETRIEVAL", False):
+            retriever = DocNumberAwareRetriever(retriever, self.index, retrieval_top_k, retrieval_alpha)
 
         # --- C. RERANKER ---
         # Filters the 15 chunks down to the best 5 based on semantic relevance.
@@ -568,11 +896,13 @@ class FASAEngine:
         )
         
         # --- F. ASSEMBLE ---
-        # Order: Retrieve -> Registry safety net (Active in SQLite only) -> Rerank -> PostRerankDebugDumper -> Restore/Deduplicate -> Synthesize
+        # Order: Retrieve (+ named document, if any) -> Registry safety net (Active in SQLite only) -> PreRerankDebugDumper -> Rerank (1 block kept for a named document) -> PostRerankDebugDumper -> Restore/Deduplicate (+ DOCUMENT line) -> FinalContextDebugDumper -> Synthesize
+        # (the three debug dumpers write files only when the System Config debug switch is on)
         return RetrieverQueryEngine(
             retriever=retriever,
             response_synthesizer=synth,
-            node_postprocessors=[RegistryStatusFilter(), reranker, PostRerankDebugDumper(), text_restorer]
+            node_postprocessors=[RegistryStatusFilter(), PreRerankDebugDumper(), DocTargetAwareRerank(reranker=reranker),
+                                 PostRerankDebugDumper(), text_restorer, FinalContextDebugDumper()]
         )
 
     
@@ -624,7 +954,24 @@ class FASAEngine:
                 query_str=llm_str,
                 custom_embedding_strs=[embed_str]
             )
-            response = self.query_engine.query(bundle)
+            # Registered Active document numbers named in the question (original or rewritten)
+            doc_targets = []
+            if getattr(CFG, "DOC_NUMBER_AWARE_RETRIEVAL", False):
+                doc_targets = find_registered_doc_numbers([query_text, search_target])
+                max_targets = int(getattr(CFG, "DOC_NUMBER_MAX_TARGETS", 3))
+                if len(doc_targets) > max_targets:
+                    print(f"🔎 Document-number search: {len(doc_targets)} documents named, using the first {max_targets}.")
+                    doc_targets = doc_targets[:max_targets]
+
+            targets_token = _DOC_TARGETS.set(tuple(doc_targets))
+            rerank_token = _RERANK_QUESTION.set(search_target)
+            debug_id_token = _DEBUG_REQUEST_ID.set(_new_debug_request_id())
+            try:
+                response = self.query_engine.query(bundle)
+            finally:
+                _DEBUG_REQUEST_ID.reset(debug_id_token)
+                _RERANK_QUESTION.reset(rerank_token)
+                _DOC_TARGETS.reset(targets_token)
 
             # We start with the raw text from the LLM
             final_answer = str(response)
@@ -727,6 +1074,12 @@ class FASAEngine:
                 "rewritten_query": rewritten_text
             }
 
+        except RegistryUnavailableError:
+            # Fail-closed: the registry could not verify the documents, so nothing was used
+            return {
+                "answer": REGISTRY_UNAVAILABLE_ANSWER,
+                "sources": []
+            }
         except Exception as e:
             print(f"Query Failed: {e}")
             import traceback
@@ -988,6 +1341,9 @@ class FASAEngine:
             print(f"Search Complete. Found matches in {len(results)} SOPs.")
             return results
 
+        except RegistryUnavailableError:
+            # Fail-closed: the registry could not verify the documents, so no results are shown
+            return []
         except Exception as e:
             print(f"Search Failed: {e}")
             import traceback

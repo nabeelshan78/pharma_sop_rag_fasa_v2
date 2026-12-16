@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { fetchAuditLogs, exportAuditLogsCSV, exportAuditLogsPDF, logExportAction, fetchSops } from '../services/api';
-import { Shield, Download, FileText, Search, ChevronDown, ChevronUp, X, Table } from 'lucide-react';
+import { fetchAuditLogs, exportAuditLogsCSV, exportAuditLogsPDF, logExportAction, fetchSops, verifyAuditChain } from '../services/api';
+import { Shield, ShieldCheck, ShieldAlert, Download, FileText, Search, ChevronDown, ChevronUp, X, Table } from 'lucide-react';
 import { parseDeviceInfo, formatLocalDateTime, getUtcOffsetLabel, getLocalTimeZoneName, localInputToUtcIso } from '../utils/formatters';
 import toast from 'react-hot-toast';
 
@@ -15,6 +15,8 @@ const AuditPage = () => {
         event_category: ''
     });
     const [expandedRow, setExpandedRow] = useState(null);
+    const [verifying, setVerifying] = useState(false);
+    const [chainResult, setChainResult] = useState(null);
 
     const hasFetched = React.useRef(false);
 
@@ -78,6 +80,23 @@ const AuditPage = () => {
     const toggleExpand = (id) => {
         if (expandedRow === id) setExpandedRow(null);
         else setExpandedRow(id);
+    };
+
+    // Read-only check of the whole hash chain (the check itself is added to the audit trail)
+    const handleVerifyChain = async () => {
+        setVerifying(true);
+        try {
+            const result = await verifyAuditChain();
+            setChainResult(result);
+            if (result.intact) toast.success('Audit trail intact');
+            else toast.error('Audit trail integrity problem found');
+            loadLogs(); // show the new "AUDIT_CHAIN_VERIFIED" record
+        } catch (err) {
+            console.error('Audit chain check failed', err);
+            toast.error(err?.response?.data?.detail || 'The integrity check could not be completed');
+        } finally {
+            setVerifying(false);
+        }
     };
 
     const handleExportCSV = () => {
@@ -150,7 +169,14 @@ const AuditPage = () => {
                     </p>
                 </div>
                 <div className="flex gap-3">
-
+                    <button
+                        onClick={handleVerifyChain}
+                        disabled={verifying}
+                        title="Recompute every record's hash and check that the chain is unbroken (read-only)"
+                        className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all shadow-sm focus:ring-2 focus:ring-slate-200 disabled:opacity-60 disabled:cursor-wait"
+                    >
+                        <ShieldCheck size={18} className="text-emerald-600" /> {verifying ? 'Verifying...' : 'Verify Chain'}
+                    </button>
                     <button
                         onClick={handleExportCSV}
                         className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all shadow-sm focus:ring-2 focus:ring-slate-200"
@@ -165,6 +191,37 @@ const AuditPage = () => {
                     </button>
                 </div>
             </div>
+
+            {chainResult && (
+                <div className={`p-4 rounded-2xl border flex items-start gap-3 ${chainResult.intact ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                    {chainResult.intact
+                        ? <ShieldCheck size={22} className="text-emerald-600 shrink-0 mt-0.5" />
+                        : <ShieldAlert size={22} className="text-rose-600 shrink-0 mt-0.5" />}
+                    <div className="flex-1 text-sm">
+                        <p className="font-bold">
+                            {chainResult.intact
+                                ? `Audit trail intact: ${chainResult.total_records} records checked, 0 broken links.`
+                                : `Audit trail BROKEN: ${chainResult.broken_links} broken link(s) in ${chainResult.total_records} records. First broken record: #${chainResult.first_broken_id}.`}
+                        </p>
+                        {!chainResult.intact && chainResult.broken_records?.length > 0 && (
+                            <ul className="mt-2 space-y-0.5 font-mono text-xs">
+                                {chainResult.broken_records.map((r) => (
+                                    <li key={r.id}>Record #{r.id} · {formatLocalDateTime(r.timestamp_utc)} · {r.event_id}</li>
+                                ))}
+                                {chainResult.broken_links > chainResult.broken_records.length && (
+                                    <li>... and {chainResult.broken_links - chainResult.broken_records.length} more</li>
+                                )}
+                            </ul>
+                        )}
+                        <p className="text-xs opacity-75 mt-1">
+                            Checked {formatLocalDateTime(chainResult.checked_at_utc)} ({localOffset}). Every record's SHA-256 hash was recomputed and linked to the previous record.
+                        </p>
+                    </div>
+                    <button onClick={() => setChainResult(null)} title="Close" className="opacity-60 hover:opacity-100">
+                        <X size={18} />
+                    </button>
+                </div>
+            )}
 
             <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
                 <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
