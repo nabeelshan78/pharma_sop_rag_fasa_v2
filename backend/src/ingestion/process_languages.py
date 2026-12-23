@@ -18,6 +18,9 @@ from .chunker import (
 from src.config import CFG
 # Symptom-triggered fallback ("repair mode"). Its helpers make exactly the original calls when repair mode is off.
 from . import structure_repair as _repair
+# Fallback for tables drawn with filled-shape borders and vertical headers (table_fallback.py).
+# It returns the normal detection's tables unchanged for every other table.
+from . import table_fallback as _table_fallback
 
 # =========================================================================
 # ZERO-CONTENT FALLBACK: OCR WITHOUT PDF FORM FIELDS
@@ -482,7 +485,7 @@ class BaseSOPProcessor:
         elements = []
         
         # 1. Grab all tables and normalize their bounding boxes
-        for table in _repair.find_tables(safe_page):
+        for table in _table_fallback.find_tables(safe_page, _repair.find_tables(safe_page)):
             elements.append({'type': 'table', 'bbox': table.bbox, 'obj': table})
             
         for img in safe_page.images:
@@ -765,7 +768,7 @@ class BaseSOPProcessor:
                     page_text = self._process_page_with_images(safe_page, width, usable_top, usable_bottom)
                 else:
                     # Standard extraction (Tables and Text only)
-                    found_tables = _repair.find_tables(safe_page)
+                    found_tables = _table_fallback.find_tables(safe_page, _repair.find_tables(safe_page))
                     found_tables.sort(key=lambda t: t.bbox[1])
 
                     page_content_blocks = []
