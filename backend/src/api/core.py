@@ -143,6 +143,23 @@ async def sliding_session_middleware(request: Request, call_next):
 
     return response
 
+# --- RESTORE GUARD: while a backup restore is RUNNING, every other request (except the
+# health probe) is answered with 503, so nothing is read from or written to the data being
+# replaced (e.g. audit records of a sign-in). After a failed restore that left the system
+# locked, sign-in and the restore page stay available; queries and data changes are refused
+# by require_system_online.
+from fastapi.responses import JSONResponse as _JSONResponse
+from src.disaster_recovery.lock import system_lock as _restore_lock
+
+@app.middleware("http")
+async def restore_in_progress_guard(request: Request, call_next):
+    if _restore_lock.locked() and request.url.path not in ("/health", "/api/health"):
+        return _JSONResponse(status_code=503, content={"detail": {
+            "error": "SYSTEM_MAINTENANCE",
+            "message": system_lock_state.get("reason") or "A system restore is in progress. Please wait and try again shortly.",
+        }})
+    return await call_next(request)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"], # In production, set to your frontend domain
@@ -161,7 +178,9 @@ async def health_check():
     The frontend polls this every 3 s after a restore until the backend
     is back online, then forces a re-login.
     """
-    return {"status": "ok", "engine_ready": rag_engine_ref.get("engine") is not None}
+    return {"status": "ok", "engine_ready": rag_engine_ref.get("engine") is not None,
+            "maintenance": bool(system_lock_state.get("locked")),
+            "maintenance_reason": system_lock_state.get("reason")}
 
 # --- GLOBAL STATE ---
 rag_engine = None
@@ -175,8 +194,24 @@ def startup_event():
     print(">>> BOOTING FASA BACKEND...")
     os.makedirs(CFG.DATA_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(CFG.DB_PATH), exist_ok=True) # Guarantees DB folder exists
+    # 0. Disaster recovery: a restore that was interrupted (server stopped in the middle) is
+    #    rolled back and verified BEFORE the database is used; if that is impossible the
+    #    system stays locked (queries refused) until a valid backup is restored.
+    try:
+        from src.disaster_recovery.importer import recover_interrupted_restore
+        recover_interrupted_restore()
+    except Exception as e:
+        system_lock_state["locked"] = True
+        system_lock_state["reason"] = f"Recovery of an interrupted system restore failed ({e}). Queries are blocked; restore a valid backup."
+        print(f"❌ [CRITICAL] Interrupted-restore recovery failed: {e}")
     # 1. Init DB
     init_db()
+    # 1b. Audit trail completeness anchor (latest expected record, kept outside the database)
+    try:
+        from src.audit.anchor import ensure_anchor
+        ensure_anchor()
+    except Exception as e:
+        print(f"[WARN] Audit completeness anchor could not be checked: {e}")
     
     # 2. Crash Recovery: Check for interrupted ingestion
     status_file = os.path.join(CFG.DATA_DIR, "ingest_status.json")

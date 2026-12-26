@@ -83,7 +83,8 @@ const ConfirmRestoreDialog = ({ file, onConfirm, onCancel }) => (
         {[
           'The entire current database, all SOPs, and the vector index will be permanently overwritten.',
           'This system will be locked and unavailable to all users during the restore process.',          
-          'A rollback attempt will be made if the restore fails, but it is not guaranteed.',
+          'The backup is checked first in a separate staging area. The current data is replaced only after that check passes, and the restored data is verified against the backup.',
+          'If anything fails, the previous database, PDFs and vector index are restored and verified. If that is not possible, the system stays locked until a valid backup is restored.',
         ].map((line, i) => (
           <li key={i} className="flex items-start gap-2 text-sm text-slate-600">
             <X size={14} className="text-rose-500 mt-0.5 shrink-0" />
@@ -258,7 +259,7 @@ const SystemConfigPage = () => {
       if (err.code === 'ERR_NETWORK' || err.message?.includes('Network')) {
         setRestorePhase('polling');
       } else {
-        toast.error(msg);
+        toast.error(typeof msg === 'string' ? msg : 'Restore request failed', { duration: 15000 });
         setRestorePhase(null);
         setSelectedFile(null);
         return;

@@ -1,0 +1,32 @@
+{
+  "restore_id": "20261225T174543319915Z",
+  "archive_filename": "backup_B.tar.gz",
+  "started_utc": "2026-12-25T17:45:43.319915+00:00",
+  "steps": [
+    {
+      "step": "startup_recovery",
+      "at_utc": "2026-12-25T17:45:43.319915+00:00",
+      "interrupted_phase": "swapping"
+    },
+    {
+      "step": "rollback_started",
+      "at_utc": "2026-12-25T17:45:43.337660+00:00"
+    },
+    {
+      "step": "rollback_finished",
+      "at_utc": "2026-12-25T17:45:43.919438+00:00",
+      "verified": true
+    }
+  ],
+  "checks": [
+    {
+      "check": "rollback: previous registry, PDFs and vector index match the pre-restore fingerprint",
+      "passed": true,
+      "detail": null
+    }
+  ],
+  "outcome": "interrupted_rolled_back_verified",
+  "recovery_of_restore_id": "20261225T174542094790Z",
+  "message": "A restore was interrupted. The previous database, PDFs and vector index were restored and verified.",
+  "finished_utc": "2026-12-25T17:45:43.938059+00:00"
+}

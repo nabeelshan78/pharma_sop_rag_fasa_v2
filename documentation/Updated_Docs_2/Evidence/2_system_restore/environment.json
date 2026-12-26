@@ -1,0 +1,5 @@
+{
+  "qdrant": "qdrant/qdrant 1.20.2 in an isolated Docker container (separate port, no volume)",
+  "installation": "disposable data folder (database, PDFs, evidence) created for each test",
+  "data": "synthetic documents only"
+}

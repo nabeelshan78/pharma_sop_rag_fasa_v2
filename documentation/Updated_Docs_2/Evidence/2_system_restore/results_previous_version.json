@@ -1,0 +1,27 @@
+[
+  {
+    "test": "PREVIOUS importer - Qdrant rejects the incoming snapshot",
+    "http": 502,
+    "registry_restored": true,
+    "files_restored": true,
+    "collection_exists": false,
+    "lock_released": true
+  },
+  {
+    "test": "PREVIOUS importer - new collection accepted, then SQLite replacement fails",
+    "http": 500,
+    "registry_restored": true,
+    "files_restored": true,
+    "collection_is_previous": false,
+    "collection_documents_now": [
+      "000000000000001",
+      "000000000000002"
+    ],
+    "registry_documents_now": [
+      "000000000000001",
+      "000000000000002",
+      "000000000000003"
+    ],
+    "lock_released": true
+  }
+]

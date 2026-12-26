@@ -62,9 +62,9 @@ def clean_text(text: str) -> str:
 
 if __name__ == "__main__":
     # REPLACE THIS with the path to your English SOP
-    # pdf_path = r"C:\Users\User\Desktop\Fvr\Orders\Dotter\pharma_sop_rag_fasa\data\raw_sops\GRT_PROC_English_stamped_Rev06.docmNov302025052119.pdf"
-    # pdf_path = r"C:\Users\User\Desktop\Fvr\Orders\Dotter\pharma_sop_rag_fasa\data\raw_sops\GRT_PROC_English_stamped_Rev07 (1).docxNov302025024526.pdf"
-    pdf_path = r"C:\Users\User\Desktop\Fvr\Orders\Dotter\pharma_sop_rag_fasa\data\lang_sops\GRT_PROC_Spanish_stamped_Rev06 (2).docxDec192025021700.pdf"
+    # pdf_path = r"data\raw_sops\example_sop.pdf"
+    # pdf_path = r"data\raw_sops\example_sop.pdf"
+    pdf_path = r"data\raw_sops\example_sop.pdf"
 
     if not os.path.exists(pdf_path):
         print(f"❌ Error: File not found at {pdf_path}")

@@ -1,0 +1,17 @@
+{
+  "restore_id": "20261225T174530712291Z",
+  "archive_filename": "backup_B.tar.gz",
+  "started_utc": "2026-12-25T17:45:30.712291+00:00",
+  "steps": [
+    {
+      "step": "startup_recovery",
+      "at_utc": "2026-12-25T17:45:30.712291+00:00",
+      "interrupted_phase": "swapping"
+    }
+  ],
+  "checks": [],
+  "outcome": "interrupted_waiting_for_vector_database",
+  "recovery_of_restore_id": "20261225T174529537459Z",
+  "message": "Recovery postponed: the vector database is not reachable. The journal is kept for the next start.",
+  "finished_utc": "2026-12-25T17:45:34.793600+00:00"
+}

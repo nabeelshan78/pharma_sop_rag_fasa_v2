@@ -1,0 +1,169 @@
+{
+  "restore_id": "20261225T174509420489Z",
+  "archive_filename": "backup_B.tar.gz",
+  "started_utc": "2026-12-25T17:45:09.420489+00:00",
+  "steps": [
+    {
+      "step": "archive_extracted",
+      "at_utc": "2026-12-25T17:45:09.459046+00:00"
+    },
+    {
+      "step": "check_incoming_database",
+      "at_utc": "2026-12-25T17:45:09.471894+00:00"
+    },
+    {
+      "step": "check_incoming_files",
+      "at_utc": "2026-12-25T17:45:09.476926+00:00"
+    },
+    {
+      "step": "stage_vector_index",
+      "at_utc": "2026-12-25T17:45:09.948124+00:00",
+      "collection": "fasa_dr_test__restore_staging"
+    },
+    {
+      "step": "preserve_current_dataset",
+      "at_utc": "2026-12-25T17:45:10.230309+00:00"
+    },
+    {
+      "step": "replace_vector_index",
+      "at_utc": "2026-12-25T17:45:10.425872+00:00"
+    },
+    {
+      "step": "replace_pdf_files",
+      "at_utc": "2026-12-25T17:45:10.523315+00:00"
+    },
+    {
+      "step": "replace_database",
+      "at_utc": "2026-12-25T17:45:10.538296+00:00"
+    },
+    {
+      "step": "rollback_started",
+      "at_utc": "2026-12-25T17:45:10.538296+00:00"
+    },
+    {
+      "step": "rollback_finished",
+      "at_utc": "2026-12-25T17:45:11.097287+00:00",
+      "verified": true
+    },
+    {
+      "step": "finished",
+      "at_utc": "2026-12-25T17:45:11.128762+00:00"
+    }
+  ],
+  "checks": [
+    {
+      "check": "archive structure and manifest checksums",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming database: integrity check, required tables, intact audit chain",
+      "passed": true,
+      "detail": {
+        "integrity_check": "ok",
+        "audit_chain_records": 3,
+        "audit_chain_last_record_id": 3
+      }
+    },
+    {
+      "check": "incoming PDFs: present and identical (SHA-256) to the registry",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming vector snapshot accepted by Qdrant (staging)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: vector configuration",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: every approved/pending document has its chunks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: retrieval self-test",
+      "passed": true,
+      "detail": {
+        "checked": 3,
+        "failed": [],
+        "passed": true
+      }
+    },
+    {
+      "check": "current dataset preserved (database copy, PDF copy, vector snapshot)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "rollback: previous registry, PDFs and vector index match the pre-restore fingerprint",
+      "passed": true,
+      "detail": null
+    }
+  ],
+  "outcome": "failed_rolled_back_verified",
+  "archive_sha256": "37b01536fd4ffc72e1fd4f947a793dc6f8ea938e9597772431e66091cecd2a9c",
+  "manifest": {
+    "fasa_export_version": "1.0",
+    "app_name": "FASA - Fast AI SOP Assistant",
+    "exported_at_utc": "2026-12-25T17:44:01.476177+00:00",
+    "collection_name": "fasa_dr_test",
+    "checksums": {
+      "sqlite_db": "783f2303e3bc692ab5a3d53f19ad3ec1636e8011e25f1b0fa2b4112e209723d6",
+      "qdrant_snapshot": "5efaf01a554e6d05e3a5f38629a6fdd3fd364ddb8df0184b027744e25d8fce0c"
+    }
+  },
+  "incoming_dataset": {
+    "documents": 2,
+    "vector_points": 3,
+    "registry": {
+      "000000000000001": {
+        "original_filename": "Synthetic pressure test.pdf",
+        "file_hash": "602c275559df105e24d3a47f6922ceaf3f22c9acbd10714619dcc021e4ead581",
+        "doc_number": "SYN-PR-100",
+        "title": "Synthetic pressure test",
+        "version": "3.1",
+        "status": "Active"
+      },
+      "000000000000002": {
+        "original_filename": "Synthetic leak test.pdf",
+        "file_hash": "d3c259bfd7a7983c9c6c9d2563e9c8be2faa6fe9ae4b841c0b74ce92aaf37402",
+        "doc_number": "SYN-PR-101",
+        "title": "Synthetic leak test",
+        "version": "1.2",
+        "status": "Inactive"
+      }
+    },
+    "files_sha256": {
+      "000000000000001": "602c275559df105e24d3a47f6922ceaf3f22c9acbd10714619dcc021e4ead581",
+      "000000000000002": "d3c259bfd7a7983c9c6c9d2563e9c8be2faa6fe9ae4b841c0b74ce92aaf37402"
+    },
+    "vectors_per_document": {
+      "000000000000001": {
+        "chunks": 2,
+        "content_sha256": "068406bb4277c914f84afd754cc5da5cfe838653381cbec708225f5c822457cf",
+        "statuses": [
+          "Active"
+        ]
+      },
+      "000000000000002": {
+        "chunks": 1,
+        "content_sha256": "8d426a57793d979c1a9f4593d00def5af07a674fd6af4a511ab09777696b8abf",
+        "statuses": [
+          "Inactive"
+        ]
+      }
+    }
+  },
+  "previous_dataset": {
+    "documents": 3,
+    "vector_points": 3
+  },
+  "failure_reason": "simulated failure while replacing the SQLite database",
+  "message": "The restore failed and was rolled back. The previous database, PDFs and vector index were restored and verified. Reason: simulated failure while replacing the SQLite database The system stays locked because it was locked before this restore; restore a valid backup.",
+  "finished_utc": "2026-12-25T17:45:11.128762+00:00"
+}

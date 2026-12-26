@@ -1,0 +1,17 @@
+{
+  "description": "47 SOP PDFs provided during the project (names not listed: real documents), processed by the previous version (git 93b3f15) and the new version; chunk texts compared word by word.",
+  "pdfs": 47,
+  "byte_identical_chunks": 13,
+  "changed": 34,
+  "kinds_of_change": [
+    "hyphen kept at a line break in document references and hyphenated terms (e.g. 'PROC-000123' instead of 'PROC000123', 'quality-related' instead of 'qualityrelated')",
+    "a spaced dash at a line end kept as ' - '",
+    "a normal sentence containing one word shaped like mirrored text is no longer dropped",
+    "attachment sections newly indexed"
+  ],
+  "text_lost_by_the_new_version": 0,
+  "content_integrity_check_on_new_version": {
+    "documents": 47,
+    "differences_reported": 0
+  }
+}

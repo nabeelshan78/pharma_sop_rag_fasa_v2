@@ -1,0 +1,57 @@
+{
+  "restore_id": "20261225T174419193864Z",
+  "archive_filename": "backup_B_missingpdf.tar.gz",
+  "started_utc": "2026-12-25T17:44:19.193864+00:00",
+  "steps": [
+    {
+      "step": "archive_extracted",
+      "at_utc": "2026-12-25T17:44:19.226726+00:00"
+    },
+    {
+      "step": "check_incoming_database",
+      "at_utc": "2026-12-25T17:44:19.239567+00:00"
+    },
+    {
+      "step": "check_incoming_files",
+      "at_utc": "2026-12-25T17:44:19.243605+00:00"
+    }
+  ],
+  "checks": [
+    {
+      "check": "archive structure and manifest checksums",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming database: integrity check, required tables, intact audit chain",
+      "passed": true,
+      "detail": {
+        "integrity_check": "ok",
+        "audit_chain_records": 3,
+        "audit_chain_last_record_id": 3
+      }
+    },
+    {
+      "check": "incoming PDFs: present and identical (SHA-256) to the registry",
+      "passed": false,
+      "detail": [
+        "PDF of document 000000000000001 (Synthetic pressure test.pdf) is missing"
+      ]
+    }
+  ],
+  "outcome": "rejected_no_changes",
+  "archive_sha256": "78870e0214a7adbde4468fa0a10ac37ce5d9b82db85a7d7dab5f1fcbc8562b8f",
+  "manifest": {
+    "fasa_export_version": "1.0",
+    "app_name": "FASA - Fast AI SOP Assistant",
+    "exported_at_utc": "2026-12-25T17:44:01.476177+00:00",
+    "collection_name": "fasa_dr_test",
+    "checksums": {
+      "sqlite_db": "783f2303e3bc692ab5a3d53f19ad3ec1636e8011e25f1b0fa2b4112e209723d6",
+      "qdrant_snapshot": "5efaf01a554e6d05e3a5f38629a6fdd3fd364ddb8df0184b027744e25d8fce0c"
+    }
+  },
+  "failure_reason": "The backup is inconsistent, nothing was changed: PDF of document 000000000000001 (Synthetic pressure test.pdf) is missing",
+  "message": "The backup was not restored and nothing was changed. The backup is inconsistent, nothing was changed: PDF of document 000000000000001 (Synthetic pressure test.pdf) is missing",
+  "finished_utc": "2026-12-25T17:44:19.282850+00:00"
+}

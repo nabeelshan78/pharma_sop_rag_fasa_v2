@@ -1,0 +1,77 @@
+[
+  {
+    "test": "A chunk stage: synthetic_01_range_split.pdf",
+    "expected": "present ['2-8 °C fino al momento', 'tra 2-8 °C durante la notte']; absent ['28 °C']",
+    "actual": {
+      "missing": [
+        "2-8 °C fino al momento"
+      ],
+      "unexpected": [
+        "28 °C"
+      ]
+    },
+    "passed": false
+  },
+  {
+    "test": "A chunk stage: synthetic_02_units.pdf",
+    "expected": "present ['Temperatura minima 2 degC', 'Pressione di esercizio 5 barG', 'Pressione massima 5 bar']; absent []",
+    "actual": {
+      "missing": [
+        "Temperatura minima 2 degC",
+        "Pressione di esercizio 5 barG"
+      ],
+      "unexpected": []
+    },
+    "passed": false
+  },
+  {
+    "test": "A chunk stage: synthetic_03_allegati.pdf",
+    "expected": "present ['Gli allegati della procedura sono archiviati', 'Allegato 1: modulo di registrazione', 'limiti di temperatura tra 2-8 °C', 'conservato per cinque anni']; absent []",
+    "actual": {
+      "missing": [
+        "Allegato 1: modulo di registrazione",
+        "limiti di temperatura tra 2-8 °C",
+        "conservato per cinque anni"
+      ],
+      "unexpected": []
+    },
+    "passed": false
+  },
+  {
+    "test": "A chunk stage: synthetic_04_attachments.pdf",
+    "expected": "present ['Allegato A: lista di controllo', 'almeno 10 min per ogni superficie', 'consegnata al responsabile della produzione']; absent []",
+    "actual": {
+      "missing": [
+        "Allegato A: lista di controllo",
+        "almeno 10 min per ogni superficie",
+        "consegnata al responsabile della produzione"
+      ],
+      "unexpected": []
+    },
+    "passed": false
+  },
+  {
+    "test": "A chunk stage: synthetic_05_decimals_signs.pdf",
+    "expected": "present ['2,5 mg', '0,5 mL', '± 0,2 g', '1.000,5 g', '-20 °C', '6,5-7,5', 'PROC-000123', 'SYN-FRM-0042']; absent ['PROC000123']",
+    "actual": {
+      "missing": [
+        "PROC-000123"
+      ],
+      "unexpected": [
+        "PROC000123"
+      ]
+    },
+    "passed": false
+  },
+  {
+    "test": "A chunk stage: synthetic_06_history_then_section.pdf",
+    "expected": "present ['Per lo smaltimento dei reagenti vedere la procedura SYN-QA-010']; absent ['Versione 01', 'Versione 02']",
+    "actual": {
+      "missing": [
+        "Per lo smaltimento dei reagenti vedere la procedura SYN-QA-010"
+      ],
+      "unexpected": []
+    },
+    "passed": false
+  }
+]

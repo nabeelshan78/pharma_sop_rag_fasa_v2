@@ -1,0 +1,209 @@
+[
+  {
+    "test": "1. Successful restore (A -> B)",
+    "expected": "HTTP 200; registry, PDFs and vector index identical to backup B; retrieval returns B content; lock released; staging collection removed; IMPORT_COMPLETED audited; evidence 'restored_and_verified'",
+    "actual": {
+      "http": 200,
+      "dataset_equals_backup_B": true,
+      "retrieval_top_hit": "search_document: Pressurise to 5 barG for 30 min.",
+      "lock_released": true,
+      "staging_removed": true,
+      "audit": true,
+      "evidence_outcome": "restored_and_verified"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174406783366Z.json"
+  },
+  {
+    "test": "2. Qdrant rejects the incoming snapshot",
+    "expected": "HTTP 502; previous registry, PDFs AND previous collection unchanged (collection still exists); lock released; IMPORT_FAILED audited with live_data_changed=false",
+    "actual": {
+      "http": 502,
+      "live_data_unchanged": true,
+      "collection_exists": true,
+      "lock_released": true,
+      "staging_removed": true,
+      "audit_live_data_changed": false,
+      "evidence_outcome": "rejected_no_changes"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174413974636Z.json"
+  },
+  {
+    "test": "3. Inconsistent backup (a registered PDF is missing)",
+    "expected": "HTTP 422 before any change; current data unchanged; lock released",
+    "actual": {
+      "http": 422,
+      "live_data_unchanged": true,
+      "lock_released": true,
+      "evidence_outcome": "rejected_no_changes",
+      "message": "The backup was not restored and nothing was changed. The backup is inconsistent, nothing was changed: PDF of document 000000000000001 (Synthetic pressure test.p"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174419193864Z.json"
+  },
+  {
+    "test": "4. New collection accepted, then SQLite replacement fails",
+    "expected": "HTTP 500; ALL THREE pillars rolled back: previous registry, PDFs AND previous vector collection (not the new one); verified against the pre-restore fingerprint; lock released only after verification",
+    "actual": {
+      "http": 500,
+      "previous_dataset_restored": true,
+      "retrieval_top_hit": "search_document: Store samples at 2-8 °C.",
+      "new_collection_left_behind": false,
+      "lock_released": true,
+      "audit_rollback_verified": true,
+      "evidence_outcome": "failed_rolled_back_verified"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174422823318Z.json"
+  },
+  {
+    "test": "5. Live collection replacement fails during the swap",
+    "expected": "HTTP 500; previous dataset restored and verified; lock released",
+    "actual": {
+      "http": 500,
+      "previous_dataset_restored": true,
+      "lock_released": true,
+      "evidence_outcome": "failed_rolled_back_verified"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174428736520Z.json"
+  },
+  {
+    "test": "6. Rollback cannot be completed",
+    "expected": "System STAYS LOCKED (queries refused), also after a restart; journal 'failed_locked'; a later valid restore succeeds and unlocks",
+    "actual": {
+      "http": 500,
+      "locked_after_failure": true,
+      "journal_phase": "failed_locked",
+      "evidence_outcome": "failed_rollback_not_verified_locked",
+      "locked_after_restart": true,
+      "valid_restore_http": 200,
+      "unlocked_after_valid_restore": true,
+      "dataset_A_restored": true
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174433464676Z.json"
+  },
+  {
+    "test": "7. Server stops in the middle of the swap (interruption + restart)",
+    "expected": "At the next start the interrupted restore is detected from the journal; all three pillars are rolled back and verified; IMPORT_INTERRUPTED audited; then the system is unlocked",
+    "actual": {
+      "child_exit_code": 17,
+      "journal_phase_at_crash": "swapping",
+      "data_mixed_at_crash": true,
+      "previous_dataset_restored_on_restart": true,
+      "unlocked": true,
+      "journal_removed": true,
+      "audit_rollback_verified": true,
+      "evidence_outcome": "interrupted_rolled_back_verified"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174446467489Z.json"
+  },
+  {
+    "test": "8. Same internal identifier in two backups with different content",
+    "expected": "Each restore leaves exactly that backup's revision, file (SHA-256) and chunks for the identifier; no chunk of the other backup remains",
+    "actual": {
+      "same_internal_id_in_both_backups": true,
+      "restore_X1_http": 200,
+      "X1_registry_file_vectors_match": true,
+      "X1_chunks": [
+        "search_document: Version ONE: heat to 60 °C."
+      ],
+      "restore_X2_http": 200,
+      "X2_registry_file_vectors_match": true,
+      "X2_chunks": [
+        "search_document: Hold for 15 min.",
+        "search_document: Version TWO: heat to 80 °C."
+      ],
+      "file_hash_X2": true,
+      "version_after_X2": "2.0"
+    },
+    "passed": true,
+    "evidence": "restore_20261225T174455368697Z.json"
+  },
+  {
+    "test": "9. Restart after a successful restore",
+    "expected": "Nothing to recover; data unchanged; audit chain intact and complete",
+    "actual": {
+      "data_unchanged_by_restart": true,
+      "unlocked": true,
+      "audit_chain_intact": true,
+      "audit_trail_complete": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "10. Backup refused while the system is locked",
+    "expected": "Refused, nothing changed, system STAYS locked",
+    "actual": {
+      "http": 502,
+      "still_locked": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "11. Rollback onto a dataset that was already locked",
+    "expected": "Previous data restored, but the system stays locked (journal failed_locked), also after a restart; a valid restore then unlocks",
+    "actual": {
+      "http": 500,
+      "data_restored": true,
+      "locked": true,
+      "journal_phase": "failed_locked",
+      "locked_after_restart": true,
+      "valid_restore": 200,
+      "unlocked_after_valid_restore": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "12. Server stops right after the restored data was verified",
+    "expected": "Journal 'verified'; at the next start the verified restored data is KEPT (no rollback), system unlocked",
+    "actual": {
+      "child_exit": 18,
+      "journal_phase_at_stop": "verified",
+      "restored_data_kept": true,
+      "unlocked": true,
+      "journal_removed": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "13. Start-up recovery while the vector database is not reachable yet",
+    "expected": "First start: locked, journal kept (recovery postponed); next start: previous data restored and verified, unlocked",
+    "actual": {
+      "locked_first_start": true,
+      "journal_phase_kept": "swapping",
+      "restored_second_start": true,
+      "unlocked": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "14. Restore requested while an ingestion is running",
+    "expected": "HTTP 409, nothing changed",
+    "actual": {
+      "http": 409,
+      "unchanged": true,
+      "unlocked": true
+    },
+    "passed": true,
+    "evidence": null
+  },
+  {
+    "test": "15. Unexpected error inside the rollback",
+    "expected": "The system STAYS LOCKED (never unlocked onto unverified data)",
+    "actual": {
+      "result": 500,
+      "locked": true
+    },
+    "passed": true,
+    "evidence": null
+  }
+]

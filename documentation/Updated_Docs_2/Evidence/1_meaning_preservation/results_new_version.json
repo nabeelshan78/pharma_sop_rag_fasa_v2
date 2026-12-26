@@ -1,0 +1,249 @@
+[
+  {
+    "test": "A chunk stage: synthetic_01_range_split.pdf",
+    "expected": "present ['2-8 °C fino al momento', 'tra 2-8 °C durante la notte']; absent ['28 °C']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "A chunk stage: synthetic_02_units.pdf",
+    "expected": "present ['Temperatura minima 2 degC', 'Pressione di esercizio 5 barG', 'Pressione massima 5 bar']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "A chunk stage: synthetic_03_allegati.pdf",
+    "expected": "present ['Gli allegati della procedura sono archiviati', 'Allegato 1: modulo di registrazione', 'limiti di temperatura tra 2-8 °C', 'conservato per cinque anni']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "A chunk stage: synthetic_04_attachments.pdf",
+    "expected": "present ['Allegato A: lista di controllo', 'almeno 10 min per ogni superficie', 'consegnata al responsabile della produzione']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "A chunk stage: synthetic_05_decimals_signs.pdf",
+    "expected": "present ['2,5 mg', '0,5 mL', '± 0,2 g', '1.000,5 g', '-20 °C', '6,5-7,5', 'PROC-000123', 'SYN-FRM-0042']; absent ['PROC000123']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "A chunk stage: synthetic_06_history_then_section.pdf",
+    "expected": "present ['Per lo smaltimento dei reagenti vedere la procedura SYN-QA-010']; absent ['Versione 01', 'Versione 02']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_01_range_split.pdf",
+    "expected": "present ['2-8 °C fino al momento', 'tra 2-8 °C durante la notte']; absent ['28 °C']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_01_range_split.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 3,
+      "chunks_indexed": 4
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_02_units.pdf",
+    "expected": "present ['Temperatura minima 2 degC', 'Pressione di esercizio 5 barG', 'Pressione massima 5 bar']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_02_units.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 3,
+      "chunks_indexed": 4
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_03_allegati.pdf",
+    "expected": "present ['Gli allegati della procedura sono archiviati', 'Allegato 1: modulo di registrazione', 'limiti di temperatura tra 2-8 °C', 'conservato per cinque anni']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_03_allegati.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 1,
+      "chunks_indexed": 3
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_04_attachments.pdf",
+    "expected": "present ['Allegato A: lista di controllo', 'almeno 10 min per ogni superficie', 'consegnata al responsabile della produzione']; absent []",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_04_attachments.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 2,
+      "chunks_indexed": 3
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_05_decimals_signs.pdf",
+    "expected": "present ['2,5 mg', '0,5 mL', '± 0,2 g', '1.000,5 g', '-20 °C', '6,5-7,5', 'PROC-000123', 'SYN-FRM-0042']; absent ['PROC000123']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_05_decimals_signs.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 9,
+      "chunks_indexed": 3
+    },
+    "passed": true
+  },
+  {
+    "test": "B final indexed content (read back from Qdrant): synthetic_06_history_then_section.pdf",
+    "expected": "present ['Per lo smaltimento dei reagenti vedere la procedura SYN-QA-010']; absent ['Versione 01', 'Versione 02']",
+    "actual": {
+      "missing": [],
+      "unexpected": []
+    },
+    "passed": true
+  },
+  {
+    "test": "B content integrity check: synthetic_06_history_then_section.pdf",
+    "expected": "status ok, 0 differences",
+    "actual": {
+      "status": "ok",
+      "differences": 0,
+      "values_checked": 1,
+      "chunks_indexed": 3
+    },
+    "passed": true
+  },
+  {
+    "test": "C detection with previous rules: synthetic_01_range_split.pdf",
+    "expected": "differences reported for ['8 °C']; approval blocked until reviewed",
+    "actual": {
+      "values_flagged": [
+        "2-8 °C",
+        "8 °C"
+      ],
+      "lines_flagged": [],
+      "status": "findings",
+      "review_required": true
+    },
+    "passed": true
+  },
+  {
+    "test": "C detection with previous rules: synthetic_02_units.pdf",
+    "expected": "differences reported for ['2 degC', '5 barG']; approval blocked until reviewed",
+    "actual": {
+      "values_flagged": [
+        "2 degC",
+        "5 barG"
+      ],
+      "lines_flagged": [],
+      "status": "findings",
+      "review_required": true
+    },
+    "passed": true
+  },
+  {
+    "test": "C detection with previous rules: synthetic_03_allegati.pdf",
+    "expected": "differences reported for ['2-8 °C']; approval blocked until reviewed",
+    "actual": {
+      "values_flagged": [
+        "2-8 °C"
+      ],
+      "lines_flagged": [
+        "Allegato 1: modulo di registrazione delle temperature del frigorifero.",
+        "Il modulo compilato viene conservato per cinque anni nell'archivio del laboratorio."
+      ],
+      "status": "findings",
+      "review_required": true
+    },
+    "passed": true
+  },
+  {
+    "test": "C detection with previous rules: synthetic_04_attachments.pdf",
+    "expected": "differences reported for ['10 min']; approval blocked until reviewed",
+    "actual": {
+      "values_flagged": [
+        "10 min"
+      ],
+      "lines_flagged": [
+        "Allegato A: lista di controllo della pulizia della linea di confezionamento.",
+        "La lista firmata viene consegnata al responsabile della produzione al termine del turno."
+      ],
+      "status": "findings",
+      "review_required": true
+    },
+    "passed": true
+  },
+  {
+    "test": "C detection with previous rules: synthetic_05_decimals_signs.pdf",
+    "expected": "differences reported for ['PROC-000123']; approval blocked until reviewed",
+    "actual": {
+      "values_flagged": [
+        "PROC-000123"
+      ],
+      "lines_flagged": [],
+      "status": "findings",
+      "review_required": true
+    },
+    "passed": true
+  }
+]

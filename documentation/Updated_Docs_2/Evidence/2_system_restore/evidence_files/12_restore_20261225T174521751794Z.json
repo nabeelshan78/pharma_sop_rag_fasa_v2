@@ -1,0 +1,17 @@
+{
+  "restore_id": "20261225T174521751794Z",
+  "archive_filename": "backup_B.tar.gz",
+  "started_utc": "2026-12-25T17:45:21.751794+00:00",
+  "steps": [
+    {
+      "step": "startup_recovery",
+      "at_utc": "2026-12-25T17:45:21.751794+00:00",
+      "interrupted_phase": "verified"
+    }
+  ],
+  "checks": [],
+  "outcome": "interrupted_after_verification_restored_data_kept",
+  "recovery_of_restore_id": "20261225T174519971386Z",
+  "message": "A restore was interrupted after the restored data had been verified. The restored data is kept.",
+  "finished_utc": "2026-12-25T17:45:21.775484+00:00"
+}

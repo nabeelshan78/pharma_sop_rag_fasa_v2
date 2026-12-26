@@ -1,0 +1,181 @@
+{
+  "restore_id": "20261225T174435387302Z",
+  "archive_filename": "backup_A.tar.gz",
+  "started_utc": "2026-12-25T17:44:35.388337+00:00",
+  "steps": [
+    {
+      "step": "archive_extracted",
+      "at_utc": "2026-12-25T17:44:35.434483+00:00"
+    },
+    {
+      "step": "check_incoming_database",
+      "at_utc": "2026-12-25T17:44:35.450837+00:00"
+    },
+    {
+      "step": "check_incoming_files",
+      "at_utc": "2026-12-25T17:44:35.456702+00:00"
+    },
+    {
+      "step": "stage_vector_index",
+      "at_utc": "2026-12-25T17:44:35.936538+00:00",
+      "collection": "fasa_dr_test__restore_staging"
+    },
+    {
+      "step": "preserve_current_dataset",
+      "at_utc": "2026-12-25T17:44:36.249215+00:00"
+    },
+    {
+      "step": "replace_vector_index",
+      "at_utc": "2026-12-25T17:44:36.385979+00:00"
+    },
+    {
+      "step": "replace_pdf_files",
+      "at_utc": "2026-12-25T17:44:36.488978+00:00"
+    },
+    {
+      "step": "replace_database",
+      "at_utc": "2026-12-25T17:44:36.502584+00:00"
+    },
+    {
+      "step": "verify_restored_dataset",
+      "at_utc": "2026-12-25T17:44:36.510844+00:00"
+    },
+    {
+      "step": "finished",
+      "at_utc": "2026-12-25T17:44:37.050676+00:00"
+    }
+  ],
+  "checks": [
+    {
+      "check": "archive structure and manifest checksums",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming database: integrity check, required tables, intact audit chain",
+      "passed": true,
+      "detail": {
+        "integrity_check": "ok",
+        "audit_chain_records": 4,
+        "audit_chain_last_record_id": 4
+      }
+    },
+    {
+      "check": "incoming PDFs: present and identical (SHA-256) to the registry",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming vector snapshot accepted by Qdrant (staging)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: vector configuration",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: every approved/pending document has its chunks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: retrieval self-test",
+      "passed": true,
+      "detail": {
+        "checked": 3,
+        "failed": [],
+        "passed": true
+      }
+    },
+    {
+      "check": "current dataset preserved (database copy, PDF copy, vector snapshot)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "restored dataset: document identities, revisions, file identities and indexed chunks match the backup",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "restored dataset: retrieval self-test",
+      "passed": true,
+      "detail": {
+        "checked": 3,
+        "failed": [],
+        "passed": true
+      }
+    }
+  ],
+  "outcome": "restored_and_verified",
+  "archive_sha256": "29d8be709fef28701bc68418f9226680967928982c5fbae6748ab87fcaa62e6e",
+  "manifest": {
+    "fasa_export_version": "1.0",
+    "app_name": "FASA - Fast AI SOP Assistant",
+    "exported_at_utc": "2026-12-25T17:44:04.082057+00:00",
+    "collection_name": "fasa_dr_test",
+    "checksums": {
+      "sqlite_db": "275306915e6c51de65721eec0d0624f947cf6da59a312684d3441692f4722acc",
+      "qdrant_snapshot": "a445edcce2b68cd4d701c345adb7c154f3ecd647424b545858fb16b757437199"
+    }
+  },
+  "incoming_dataset": {
+    "documents": 3,
+    "vector_points": 3,
+    "registry": {
+      "000000000000001": {
+        "original_filename": "Synthetic cleaning procedure.pdf",
+        "file_hash": "9c947918287d2562049f49ad37c328380b06edbdbbd238183f55abf67f57ce82",
+        "doc_number": "SYN-QA-001",
+        "title": "Synthetic cleaning procedure",
+        "version": "1.0",
+        "status": "Active"
+      },
+      "000000000000002": {
+        "original_filename": "Synthetic sampling procedure.pdf",
+        "file_hash": "163b696629cc40825c699d10adf8214020f90430d0c925f1d7c7aacfb52a9997",
+        "doc_number": "SYN-QA-002",
+        "title": "Synthetic sampling procedure",
+        "version": "2.0",
+        "status": "PendingReview"
+      },
+      "000000000000003": {
+        "original_filename": "Synthetic uploaded only.pdf",
+        "file_hash": "d4abf1ce139aab159adf35aa796f6e6489676e5c88641b4d91e0de42230048b6",
+        "doc_number": "SYN-QA-003",
+        "title": "Synthetic uploaded only",
+        "version": "1.0",
+        "status": "Pending"
+      }
+    },
+    "files_sha256": {
+      "000000000000001": "9c947918287d2562049f49ad37c328380b06edbdbbd238183f55abf67f57ce82",
+      "000000000000002": "163b696629cc40825c699d10adf8214020f90430d0c925f1d7c7aacfb52a9997",
+      "000000000000003": "d4abf1ce139aab159adf35aa796f6e6489676e5c88641b4d91e0de42230048b6"
+    },
+    "vectors_per_document": {
+      "000000000000001": {
+        "chunks": 2,
+        "content_sha256": "65d8bff418d7c4e35cd56fdd9c27c54f1611103838663c9d5dcc16a01e9ca407",
+        "statuses": [
+          "Active"
+        ]
+      },
+      "000000000000002": {
+        "chunks": 1,
+        "content_sha256": "e4bd48951b39162267e5f45b66a672b0a68e7ea12173d2f7e476564ee6cac6c3",
+        "statuses": [
+          "PendingReview"
+        ]
+      }
+    }
+  },
+  "previous_dataset": {
+    "documents": 3,
+    "vector_points": 3
+  },
+  "message": "System restore completed. The restored database, PDFs and vector index were verified against the backup.",
+  "finished_utc": "2026-12-25T17:44:37.050676+00:00"
+}

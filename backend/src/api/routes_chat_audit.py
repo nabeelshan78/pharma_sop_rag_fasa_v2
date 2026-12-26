@@ -452,10 +452,13 @@ def verify_audit_chain_endpoint(request: Request, current_user: dict = Depends(g
         device_info=request.headers.get("User-Agent"),
         details={
             "result": "INTACT" if result["intact"] else "BROKEN",
+            "complete": result["complete"],
             "records_checked": result["total_records"],
             "broken_links": result["broken_links"],
             "first_broken_id": result["first_broken_id"],
             "last_record_id": result["last_record_id"],
+            "expected_last_record_id": result["expected_last_record_id"],
+            "completeness_failed": [ch["check"] for ch in result["completeness_checks"] if not ch["passed"]],
         },
     )
     return result

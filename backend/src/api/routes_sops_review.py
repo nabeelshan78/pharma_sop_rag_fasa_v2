@@ -7,7 +7,7 @@ import os
 from src.api.core import (
     BaseModel, CFG, Depends, HTTPException, List, Request,
     STATUS_FILE, app, change_document_status, get_all_documents, get_current_user, get_document_by_sop_id,
-    get_user, json, log_audit_event, rag_engine_ref, re, status,
+    get_user, json, log_audit_event, rag_engine_ref, re, require_system_online, status,
     verify_password,
 )
 
@@ -47,7 +47,8 @@ async def list_sops(current_user: dict = Depends(get_current_user)):
     return result
 
 @app.patch("/sops/status")
-async def update_sop_status(request: Request, update: SopStatusUpdate, current_user: dict = Depends(get_current_user)):
+async def update_sop_status(request: Request, update: SopStatusUpdate, current_user: dict = Depends(get_current_user),
+                            _lock: None = Depends(require_system_online)):
     """
     Toggles an SOP between Active and Inactive without deleting it.
     """
@@ -168,12 +169,21 @@ class MetadataUpdateItem(BaseModel):
     title: str
     version: str
 
+class ContentReviewDecision(BaseModel):
+    sop_id: str
+    # "confirmed": the reviewer compared every listed difference with the PDF; the indexed
+    #              text keeps the meaning of the PDF.
+    # "excluded":  the document is NOT approved; it is set to 'Failed' (never retrievable).
+    decision: str
+
 class MetadataUpdateRequest(BaseModel):
     updates: List[MetadataUpdateItem]
     # Electronic signature of the reviewer (21 CFR Part 11) — always required
     username: str
     password: str
     justification: str
+    # Decisions on the content integrity differences of documents being approved
+    content_decisions: List[ContentReviewDecision] = []
 
 # --- POST-INGESTION METADATA REVIEW HELPERS ---
 
@@ -212,8 +222,15 @@ def _pending_review_documents(status_data: dict) -> list:
     """
     docs_now = {d[0]: d for d in get_all_documents()}
 
+    from src.ingestion import content_integrity
+    try:
+        integrity = content_integrity.get_reports([sop_id for sop_id, d in docs_now.items() if d[5] == "PendingReview"])
+    except Exception as e:
+        print(f"Content integrity reports could not be read: {e}")
+        integrity = {}
+
     def _as_item(db_doc):
-        return {
+        item = {
             "sop_id": db_doc[0],
             "original_filename": db_doc[1],
             "document_number": db_doc[2],
@@ -221,6 +238,10 @@ def _pending_review_documents(status_data: dict) -> list:
             "version_number": db_doc[4],
             "status": db_doc[5],
         }
+        if db_doc[5] == "PendingReview":
+            # Differences between the PDF and the indexed text that the reviewer must compare
+            item["content_integrity"] = content_integrity.public_summary(integrity.get(db_doc[0]))
+        return item
 
     result, seen = [], set()
     if status_data.get("state") == "completed":
@@ -446,7 +467,8 @@ def _plan_approval(sop_id: str, doc_number: str, version: str):
     return "Active", supersede, []
 
 @app.put("/sops/metadata")
-async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest, current_user: dict = Depends(get_current_user)):
+async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest, current_user: dict = Depends(get_current_user),
+                               _lock: None = Depends(require_system_online)):
     """
     Signed metadata review & APPROVAL (the approval gate).
     Accepting ALWAYS requires the reviewer's electronic signature (username + password,
@@ -474,8 +496,45 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
     # acknowledged here (never activated), so their metadata is neither checked nor changed.
     from src.auth.database import get_all_documents as _get_all_documents
     registry = {d[0]: d for d in _get_all_documents()}
+
+    # --- 0a. CONTENT INTEGRITY (checked before anything is signed or changed) ---
+    # A document whose indexed text differs from its PDF (or could not be checked) can only be
+    # approved after the reviewer has compared the listed excerpts with the PDF and confirmed
+    # them, or it is excluded (set to 'Failed', never retrievable).
+    from src.ingestion import content_integrity
+    decisions = {}
+    for d in payload.content_decisions or []:
+        decision = (d.decision or "").strip().lower()
+        if decision not in ("confirmed", "excluded"):
+            raise HTTPException(400, f"Invalid content review decision '{d.decision}'.")
+        decisions[d.sop_id] = decision
+    pending_ids = [item.sop_id for item in payload.updates
+                   if registry.get(item.sop_id) and registry[item.sop_id][5] == "PendingReview"]
+    integrity_reports = content_integrity.get_reports(pending_ids)
+    unresolved = []
+    to_confirm, to_exclude = [], []
+    for sop_id in dict.fromkeys(pending_ids):
+        entry = integrity_reports.get(sop_id)
+        decision = decisions.get(sop_id)
+        if entry is not None and entry["status"] == "ok":
+            continue                      # no differences: nothing to decide
+        if decision is None:
+            if content_integrity.needs_review(entry):
+                unresolved.append(registry[sop_id][1])
+            continue                      # decided in an earlier signed review
+        if decision == "excluded":
+            to_exclude.append((sop_id, entry))
+        else:
+            to_confirm.append((sop_id, entry))
+    if unresolved:
+        raise HTTPException(409, "Nothing was approved. Content differences between the PDF and the indexed text must be "
+                                 "compared with the PDF and confirmed (or the document excluded) for: " + ", ".join(unresolved))
+    excluded_ids = {sop_id for sop_id, _ in to_exclude}
+
     invalid = []
     for item in payload.updates:
+        if item.sop_id in excluded_ids:
+            continue  # excluded documents are not approved: their metadata is not required
         item.doc_number = (item.doc_number or "").strip()
         item.title = (item.title or "").strip()
         item.version = (item.version or "").strip()
@@ -562,6 +621,69 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
             (item.sop_id, item.doc_number, item.title, item.version, docs_map[item.sop_id][5])
             for item in renumbered_active
         ])
+
+    # --- 2b. CONTENT REVIEW DECISIONS (after the signature and every refusal check) ---
+    content_excluded = []
+    for sop_id, entry in to_exclude:
+        doc = registry[sop_id]
+        summary = content_integrity.public_summary(entry)
+        if not _qdrant_set_sop_payload(sop_id, {"status": "Failed"}):
+            raise HTTPException(503, "The vector database could not be updated, so nothing was changed. Please try again.")
+        try:
+            change_document_status(sop_id, "Failed")
+        except Exception as e:
+            _qdrant_set_sop_payload(sop_id, {"status": "PendingReview"})
+            raise HTTPException(500, f"The document could not be excluded ({e}). Please try again.")
+        try:
+            content_integrity.record_review(sop_id, current_user['username'], "excluded")
+        except Exception as e:
+            print(f"[WARN] Content review decision not stored for {sop_id}: {e}")
+        content_excluded.append(sop_id)
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_CONTENT_EXCLUDED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=ip_address,
+            device_info=device_info,
+            previous_value="PendingReview",
+            new_value="Failed",
+            justification=justification,
+            details=json.dumps({
+                "sop_id": sop_id,
+                "original_filename": doc[1],
+                "reason": "Indexed text differs from the PDF; excluded by the reviewer (not approved)",
+                "differences": summary.get("findings_total"),
+                "findings": summary.get("findings", [])[:50],
+            })
+        )
+    for sop_id, entry in to_confirm:
+        doc = registry[sop_id]
+        summary = content_integrity.public_summary(entry)
+        try:
+            content_integrity.record_review(sop_id, current_user['username'], "confirmed")
+        except Exception as e:
+            print(f"[WARN] Content review decision not stored for {sop_id}: {e}")
+        log_audit_event(
+            event_category="SOP",
+            event_action="SOP_CONTENT_DIFFERENCES_CONFIRMED",
+            user_id=current_user['username'],
+            user_role=current_user['role'],
+            ip_address=ip_address,
+            device_info=device_info,
+            justification=justification,
+            details=json.dumps({
+                "sop_id": sop_id,
+                "original_filename": doc[1],
+                "confirmation": "Listed differences compared with the PDF; meaning preserved",
+                "check_status": summary.get("status"),
+                "differences": summary.get("findings_total"),
+                "findings": summary.get("findings", [])[:50],
+            })
+        )
+
+    if to_exclude:
+        docs_map = {doc[0]: doc for doc in get_all_documents()}   # excluded documents are now 'Failed'
 
     changed_count = 0
     reviewed_docs = []
@@ -832,6 +954,10 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
         finalize_details["stores_out_of_sync"] = stores_out_of_sync
     if vector_sync_failed:
         finalize_details["vector_sync_failed"] = vector_sync_failed
+    if to_confirm:
+        finalize_details["content_differences_confirmed"] = [sop_id for sop_id, _ in to_confirm]
+    if content_excluded:
+        finalize_details["content_excluded"] = content_excluded
 
     log_audit_event(
         event_category="SOP",
@@ -880,6 +1006,7 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
         "updated_count": changed_count,
         "reviewed_count": len(reviewed_docs),
         "approved_count": len(approvals),
+        "excluded_count": len(content_excluded),
         "notices": notices
     }
 

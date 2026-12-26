@@ -4,6 +4,7 @@
 # The import block below gives this module the names it used from the rest of main.py.
 
 from src.api.core import (
+    require_system_online,
     AdvancedConfigUpdate, CFG, ConfigUpdate, Depends, FASAEngine, File,
     Form, HTTPException, Request, Response, UploadFile, app,
     create_access_token, export_snapshot, get_config, get_current_user, import_snapshot, json,
@@ -318,6 +319,7 @@ async def update_advanced_config(request: Request, conf: AdvancedConfigUpdate, c
 async def disaster_export(
     request: Request,
     current_user: dict = Depends(get_current_user),
+    _lock: None = Depends(require_system_online),
 ):
     if current_user["role"] not in ["FASA SUPER ADMIN", "Admin"]:
         log_audit_event(

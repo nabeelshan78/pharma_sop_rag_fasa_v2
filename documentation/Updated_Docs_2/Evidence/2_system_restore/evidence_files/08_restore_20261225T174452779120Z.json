@@ -1,0 +1,156 @@
+{
+  "restore_id": "20261225T174452779120Z",
+  "archive_filename": "backup_X1.tar.gz",
+  "started_utc": "2026-12-25T17:44:52.779120+00:00",
+  "steps": [
+    {
+      "step": "archive_extracted",
+      "at_utc": "2026-12-25T17:44:52.812656+00:00"
+    },
+    {
+      "step": "check_incoming_database",
+      "at_utc": "2026-12-25T17:44:52.825804+00:00"
+    },
+    {
+      "step": "check_incoming_files",
+      "at_utc": "2026-12-25T17:44:52.830554+00:00"
+    },
+    {
+      "step": "stage_vector_index",
+      "at_utc": "2026-12-25T17:44:53.261126+00:00",
+      "collection": "fasa_dr_test__restore_staging"
+    },
+    {
+      "step": "preserve_current_dataset",
+      "at_utc": "2026-12-25T17:44:53.514560+00:00"
+    },
+    {
+      "step": "replace_vector_index",
+      "at_utc": "2026-12-25T17:44:53.668741+00:00"
+    },
+    {
+      "step": "replace_pdf_files",
+      "at_utc": "2026-12-25T17:44:53.741504+00:00"
+    },
+    {
+      "step": "replace_database",
+      "at_utc": "2026-12-25T17:44:53.754555+00:00"
+    },
+    {
+      "step": "verify_restored_dataset",
+      "at_utc": "2026-12-25T17:44:53.764384+00:00"
+    },
+    {
+      "step": "finished",
+      "at_utc": "2026-12-25T17:44:54.303116+00:00"
+    }
+  ],
+  "checks": [
+    {
+      "check": "archive structure and manifest checksums",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming database: integrity check, required tables, intact audit chain",
+      "passed": true,
+      "detail": {
+        "integrity_check": "ok",
+        "audit_chain_records": 2,
+        "audit_chain_last_record_id": 2
+      }
+    },
+    {
+      "check": "incoming PDFs: present and identical (SHA-256) to the registry",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming vector snapshot accepted by Qdrant (staging)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: vector configuration",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: every approved/pending document has its chunks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "staged vector index: retrieval self-test",
+      "passed": true,
+      "detail": {
+        "checked": 1,
+        "failed": [],
+        "passed": true
+      }
+    },
+    {
+      "check": "current dataset preserved (database copy, PDF copy, vector snapshot)",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "restored dataset: document identities, revisions, file identities and indexed chunks match the backup",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "restored dataset: retrieval self-test",
+      "passed": true,
+      "detail": {
+        "checked": 1,
+        "failed": [],
+        "passed": true
+      }
+    }
+  ],
+  "outcome": "restored_and_verified",
+  "archive_sha256": "767dfbaf2c22067effd783fbce973b05d5e1925236440f39269cfa50aa675183",
+  "manifest": {
+    "fasa_export_version": "1.0",
+    "app_name": "FASA - Fast AI SOP Assistant",
+    "exported_at_utc": "2026-12-25T17:44:50.231109+00:00",
+    "collection_name": "fasa_dr_test",
+    "checksums": {
+      "sqlite_db": "aae61a66144f5cdbdb91004d5a30911a005691b48b5485f067431abca35ebe43",
+      "qdrant_snapshot": "981c54544b990f076321bf4faf6fe09d982e118fde58f45c601d7dc056a1180f"
+    }
+  },
+  "incoming_dataset": {
+    "documents": 1,
+    "vector_points": 1,
+    "registry": {
+      "000000000000001": {
+        "original_filename": "Synthetic same id.pdf",
+        "file_hash": "a70637bd4e54b4d2b74ed093122a196d8fb1fa65956d706709d64ae0bec88694",
+        "doc_number": "SYN-ID-001",
+        "title": "Synthetic same id",
+        "version": "1.0",
+        "status": "Active"
+      }
+    },
+    "files_sha256": {
+      "000000000000001": "a70637bd4e54b4d2b74ed093122a196d8fb1fa65956d706709d64ae0bec88694"
+    },
+    "vectors_per_document": {
+      "000000000000001": {
+        "chunks": 1,
+        "content_sha256": "284d6a874e690ac3b6397f2f1d152e87b2e4d7c542b6512bbd77a722428ff697",
+        "statuses": [
+          "Active"
+        ]
+      }
+    }
+  },
+  "previous_dataset": {
+    "documents": 1,
+    "vector_points": 2
+  },
+  "message": "System restore completed. The restored database, PDFs and vector index were verified against the backup.",
+  "finished_utc": "2026-12-25T17:44:54.303116+00:00"
+}

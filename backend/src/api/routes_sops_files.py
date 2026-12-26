@@ -8,7 +8,7 @@ from src.api.core import (
     BackgroundTasks, CFG, Depends, File, HTTPException, IngestRequest,
     List, Request, UploadFile, add_pending_document, app, delete_sop_workflow,
     get_current_user, get_document_by_hash, get_document_by_sop_id, hashlib, json, log_audit_event,
-    rag_engine_ref,
+    rag_engine_ref, require_system_online,
 )
 from src.api.routes_sops_review import (
     _pending_review_documents, _read_ingest_status,
@@ -17,7 +17,8 @@ from src.api.routes_sops_review import (
 # ---------------------------------------------------------------------------
 
 @app.post("/sops/upload")
-async def upload_sop(request: Request, files: List[UploadFile] = File(...), current_user: dict = Depends(get_current_user)):
+async def upload_sop(request: Request, files: List[UploadFile] = File(...), current_user: dict = Depends(get_current_user),
+                     _lock: None = Depends(require_system_online)):
     if "sop:upload" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
     
@@ -63,7 +64,8 @@ async def upload_sop(request: Request, files: List[UploadFile] = File(...), curr
 
 
 @app.delete("/sops/{filename}")
-async def delete_sop(filename: str, justification: str, request: Request, current_user: dict = Depends(get_current_user)):
+async def delete_sop(filename: str, justification: str, request: Request, current_user: dict = Depends(get_current_user),
+                     _lock: None = Depends(require_system_online)):
     if "sop:upload" not in current_user['grants']:
         log_audit_event(
             event_category="SECURITY",
@@ -135,7 +137,8 @@ async def trigger_ingest(
     request: Request,
     payload: IngestRequest,
     background_tasks: BackgroundTasks, 
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    _lock: None = Depends(require_system_online),
 ):
     if "sop:ingest" not in current_user['grants']:
         raise HTTPException(403, "Access Denied")
@@ -199,3 +202,20 @@ async def acknowledge_ingest_status(current_user: dict = Depends(get_current_use
         json.dump({"state": "idle", "progress": 0, "message": "Ready"}, f)
     return {"status": "acknowledged"}
 
+
+
+# Original PDF of a document, shown inline in the browser so a reviewer can compare the
+# excerpts listed by the content integrity check with the PDF (metadata review window).
+@app.get("/sops/{sop_id}/pdf")
+async def view_sop_pdf(sop_id: str, current_user: dict = Depends(get_current_user)):
+    if "sop:upload" not in current_user['grants']:
+        raise HTTPException(403, "Access Denied")
+    import re as _re
+    from fastapi.responses import FileResponse
+    if not _re.fullmatch(r"\d{1,20}", sop_id or ""):
+        raise HTTPException(400, "Invalid document id.")
+    path = os.path.join(CFG.DATA_DIR, f"{sop_id}.pdf")
+    if not get_document_by_sop_id(sop_id) or not os.path.isfile(path):
+        raise HTTPException(404, "Document not found.")
+    return FileResponse(path, media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{sop_id}.pdf"'})

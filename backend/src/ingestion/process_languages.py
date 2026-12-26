@@ -98,6 +98,51 @@ if _tesseract_path:
 # ARCHITECTURAL ABSTRACTION: BASE PROCESSOR
 # =========================================================================
 
+# --- Text cleaning rules (shared by all languages) ---
+# Corrupted strings generated when digital stamps overlap text (removed line by line)
+_STAMP_ARTIFACTS = ["Taphpel", "iecmabplleoytoe", "Tchhaen", "IgMeQ", "navdovlveertdis"]
+# A reversed Title Case word ("egnahC"): at least two lowercase letters followed by one capital
+_REVERSED_WORD = re.compile(r'\b[a-z]{2,}[A-Z]\b')
+# Unit symbols with that shape: never treated as reversed words
+_UNIT_TOKENS = frozenset({
+    "degC", "degF", "degK", "barG", "barA", "barD", "mbarG", "mbarA", "mbarD",
+    "psiG", "psiA", "psiD", "ppmV", "ppmW", "ppbV", "ppbW", "kgF", "lbF", "ozF",
+})
+_ENDS_WITH_NUMBER = re.compile(r'\d\s*$')
+_ALPHA_WORD = re.compile(r'[^\W\d_]+')
+
+# --- Revision-history sections ---
+# Such a section lists past changes of the document, not instructions: it is not indexed.
+# Only that section is skipped: reading continues at the next section of the same or a
+# higher level (e.g. "8 ..." after "7 Historical index") or at an attachments heading.
+# Attachment sections are indexed like any other section.
+_HISTORY_HEADINGS = [
+    r"Historical\s*index", r"Revision\s*history", r"Document\s*history",                 # English
+    r"Änderungshistorie", r"Dokumentenhistorie", r"Revisionsverlauf",
+    r"Historischer\s*index", r"Historienindex", r"Änderungsverlauf",                       # German
+    r"Indice\s*storico",                                                                   # Italian
+    r"Histórico",                                                                          # Portuguese
+    r"Historial\s*de\s*cambios",                                                           # Spanish
+]
+_ATTACHMENT_HEADINGS = [r"Attachments?", r"Anhänge", r"Allegati", r"Anexos"]
+_HISTORY_HEADING_RE = re.compile(rf"^(?:(\d+(?:\.\d+)*)\.?\s*)?(?:{'|'.join(_HISTORY_HEADINGS)})\s*$", re.IGNORECASE)
+_ATTACHMENT_HEADING_RE = re.compile(rf"^(?:\d+(?:\.\d+)*\.?\s*)?(?:{'|'.join(_ATTACHMENT_HEADINGS)})\s*$", re.IGNORECASE)
+_NUMBERED_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?[ \t]+[^\W\d_]")
+# An attachment item heading ("Attachment 1: ...", "Allegato A", "Annex II") also ends a skipped
+# revision-history section, so attachments that follow an unnumbered history heading are read.
+_ATTACHMENT_ITEM_RE = re.compile(
+    r"^(?:Attachment|Allegato|Anexo|Anhang|Annex|Appendix|Appendice|Apéndice|Apêndice)\b\s*[:.\-–]?\s*"
+    r"(?:[A-Z]|[IVX]{1,4}|\d{1,3})\b", re.IGNORECASE)
+
+
+def _next_section_ids(section_id: str) -> set:
+    """Section numbers that follow section_id at the same or a higher level: "8.1" -> {"9", "8.2"}."""
+    if not section_id:
+        return set()
+    parts = [int(p) for p in section_id.split(".")]
+    return {".".join(map(str, parts[:k] + [parts[k] + 1])) for k in range(len(parts))}
+
+
 class BaseSOPProcessor:
     """
     Abstract Base Class defining the pipeline for processing SOP PDFs.
@@ -154,14 +199,16 @@ class BaseSOPProcessor:
                 continue
                 
             # 2. Filter out reversed flowchart text (e.g., "lasoporP egnahC")
-            # Identifies backward Title Case words ending in a capital letter
-            if re.search(r'\b[a-z]{2,}[A-Z]\b', line_str):
+            # Identifies backward Title Case words ending in a capital letter.
+            # MEANING PRESERVATION: unit symbols ("2 degC", "5 barG") are never treated as
+            # reversed words, and a normal text line is dropped only if at least half of its
+            # words are reversed (see _is_reversed_text_line).
+            if self._is_reversed_text_line(line_str):
                 continue
                 
             # 3. Filter out interleaved OCR stamp artifacts
             # Targets specific corrupted strings generated when digital stamps overlap text
-            stamp_artifacts = ["Taphpel", "iecmabplleoytoe", "Tchhaen", "IgMeQ", "navdovlveertdis"]
-            if any(artifact in line_str for artifact in stamp_artifacts):
+            if any(artifact in line_str for artifact in _STAMP_ARTIFACTS):
                 continue
                 
             clean_lines.append(line)
@@ -169,13 +216,53 @@ class BaseSOPProcessor:
         return "\n".join(clean_lines)
 
     @staticmethod
+    def _reversed_words(line_str: str) -> List[str]:
+        """
+        Words that look like reversed Title Case words ("egnahC" = "Change"): lowercase letters
+        followed by one capital. Unit symbols are excluded: known units (degC, barG, ppmV, ...)
+        and any such token written directly after a number ("2 degC", "5barG").
+        """
+        words = []
+        for m in _REVERSED_WORD.finditer(line_str):
+            token = m.group(0)
+            if token in _UNIT_TOKENS or _ENDS_WITH_NUMBER.search(line_str[:m.start()]):
+                continue
+            words.append(token)
+        return words
+
+    @classmethod
+    def _is_reversed_text_line(cls, line_str: str) -> bool:
+        """
+        True for a line of reversed (mirrored) flowchart text.
+          - Table rows ("| ... |"): dropped if they contain a reversed word (unchanged rule).
+          - Other lines with a reversed word are dropped too (unchanged rule), EXCEPT a normal sentence:
+            at least 6 words of which fewer than a quarter look reversed (e.g. a sentence ending in
+            "... y claseE:"). Mirrored lines also contain fully lowercase mirrored words, so they are
+            short or have a high share of reversed words.
+        """
+        reversed_words = cls._reversed_words(line_str)
+        if not reversed_words:
+            return False
+        if line_str.startswith("|"):
+            return True
+        all_words = _ALPHA_WORD.findall(line_str)
+        is_sentence = len(all_words) >= 6 and len(reversed_words) * 4 < len(all_words)
+        return not is_sentence
+
+    @staticmethod
     def _smart_unwrap_paragraphs(text: str) -> str:
         """
         Intelligently joins text lines artificially wrapped by the PDF parser,
         preserving intentional line breaks for tables, lists, and headers.
         """
-        # 1. Resolve hyphenated line breaks (e.g., "infor-\nmation" -> "information")
-        # Removes the hyphen, newline, and any leading spaces on the subsequent line
+        # 1. Hyphen at a line break.
+        # MEANING PRESERVATION: after a letter or digit the hyphen is KEPT and only the line
+        # break is removed, so ranges ("2-\n8 °C" -> "2-8 °C"), identifiers ("PROC-\n000123" ->
+        # "PROC-000123") and hyphenated terms ("quality-\nrelated") keep their meaning.
+        text = re.sub(r'(?<=[^\W_])-\n\s*', '-', text)
+        # A spaced dash at the end of a line ("SUP-000456 -\nSubmission") is kept as " - ".
+        text = re.sub(r'(?<=\S) -\n\s*', ' - ', text)
+        # Any other hyphen + line break (e.g. a lone "-" bullet line): unchanged behaviour.
         text = re.sub(r'-\n\s*', '', text)
         
         # 2. Resolve mid-sentence line breaks
@@ -580,10 +667,47 @@ class BaseSOPProcessor:
 
         return "\n".join(page_content_blocks).strip()
 
+    @staticmethod
+    def _skip_history_sections(text: str, state: dict) -> Tuple[str, str]:
+        """
+        Removes revision-history sections ("7 Historical index", "Indice storico", ...) from a
+        page. Only that section is removed: reading resumes at the next section of the same or a
+        higher level ("8 ..." after "7 ..."; "8.2"/"9" after "8.1") or at an attachments heading.
+        A heading without a number is skipped up to an attachments heading or the end of the
+        document. `state` carries an open section over to the next page:
+        {"skipping": bool, "resume_ids": set of section numbers}.
+        Returns (kept text, skipped text).
+        """
+        kept, skipped = [], []
+        for line in text.split("\n"):
+            if state.get("skipping"):
+                numbered = _NUMBERED_HEADING_RE.match(line)
+                if _ATTACHMENT_HEADING_RE.match(line) or (
+                    _ATTACHMENT_ITEM_RE.match(line) and len(line.split()) <= 15
+                ) or (
+                    numbered and numbered.group(1) in state.get("resume_ids", set()) and len(line.split()) <= 15
+                ):
+                    state["skipping"] = False
+                    kept.append(line)
+                else:
+                    skipped.append(line)
+                continue
+            heading = _HISTORY_HEADING_RE.match(line)
+            if heading:
+                state["skipping"] = True
+                state["resume_ids"] = _next_section_ids(heading.group(1))
+                skipped.append(line)
+                continue
+            kept.append(line)
+        return "\n".join(kept), "\n".join(skipped)
+
     def _truncate_terminal_sections(self, text: str) -> Tuple[str, bool]:
         """
+        LEGACY (no longer used by the pipeline, kept for the developer test scripts):
         Detects terminal sections (Cross references, Attachments, Historical index) 
         across multiple languages and truncates the document exactly at that point.
+        The pipeline now uses _skip_history_sections (attachments are indexed, only the
+        revision-history section is skipped).
         """
         # target_headers = [
         #     # English
@@ -644,7 +768,7 @@ class BaseSOPProcessor:
             
         text_lower = page_text.lower()
         
-        # 1. Define the exact structural markers seen in Grünenthal / standard SOP Title Pages
+        # 1. Define the exact structural markers seen in standard SOP title pages
         title_signatures = [
             "document information",
             "effective date:",
@@ -668,6 +792,44 @@ class BaseSOPProcessor:
 
     def process_pages(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")) -> List[TextNode]:
         """
+        Processes the document (see _process_pages_select) and records the source text of the
+        pages that were used, for the content integrity check after indexing (content_integrity.py).
+        """
+        nodes, source = self._process_pages_select(pdf_path, sop_meta, img_output_dir)
+        try:
+            from . import content_integrity
+            content_integrity.record_source(
+                pdf_path, source, self._source_line_is_excluded,
+                heading_pattern=self._is_section_heading,
+                drop_preamble=bool(getattr(self.chunker, "drop_chunk_zero", False)),
+                drop_phrases=getattr(self.chunker, "drop_phrases", ()),
+            )
+        except Exception as e:
+            print(f"      [Integrity] Source text not recorded: {e}")
+        return nodes
+
+    def _is_section_heading(self, line_str: str) -> bool:
+        """A section heading as the chunker recognises it (pattern + lexical rules)."""
+        pattern = getattr(self.chunker, "header_pattern", None)
+        m = pattern.match(line_str) if pattern is not None else None
+        if not m:
+            return False
+        try:
+            return bool(self.chunker._is_lexically_a_header(m.group(1), m.group(2), m.group(3)))
+        except Exception:
+            return True
+
+    def _source_line_is_excluded(self, line_str: str) -> bool:
+        """Lines the cleaning removes on purpose (headers, page numbers, reversed text, stamp artifacts)."""
+        return (
+            self._is_document_header(line_str)
+            or bool(re.match(r"(?i)^\s*\d+\s+of\s+\d+\s*$", line_str))
+            or self._is_reversed_text_line(line_str)
+            or any(artifact in line_str for artifact in _STAMP_ARTIFACTS)
+        )
+
+    def _process_pages_select(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")):
+        """
         Executes spatial bounding, noise scrubbing, and semantic chunking natively in memory.
 
         SYMPTOM-TRIGGERED FALLBACK (structure_repair.py):
@@ -678,6 +840,7 @@ class BaseSOPProcessor:
              (fewer symptoms and no fewer sections). Otherwise the standard result is kept.
         """
         page_nodes, page_dict, strategy, section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+        source = self._integrity_source
 
         # ZERO-CONTENT FALLBACK (see ocr_without_form_fields): only for a document that
         # produced NO content and contains images. The result is used only if it has content.
@@ -690,6 +853,7 @@ class BaseSOPProcessor:
                 if f_result[0]:
                     print(f"      [OCR Fallback] ✅ Content recovered: {len(f_result[0])} chunks.")
                     page_nodes, page_dict, strategy, section_count = f_result
+                    source = self._integrity_source
                     forms_fallback_used = True
                 else:
                     print("      [OCR Fallback] Still no content -> keeping the original (empty) result.")
@@ -697,11 +861,11 @@ class BaseSOPProcessor:
                 print(f"      [OCR Fallback] Failed ({e}) -> keeping the original (empty) result.")
 
         if _repair.is_repair_mode():
-            return page_nodes
+            return page_nodes, source
 
         symptoms = _repair.count_structure_symptoms(page_dict)
         if not symptoms["total"]:
-            return page_nodes
+            return page_nodes, source
 
         print(f"      [Repair] Structure symptoms found {symptoms} -> re-processing this document in repair mode...")
         try:
@@ -712,17 +876,18 @@ class BaseSOPProcessor:
                         r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
                 else:
                     r_nodes, r_page_dict, r_strategy, r_section_count = self._process_pages_impl(pdf_path, sop_meta, img_output_dir)
+            r_source = self._integrity_source
             r_symptoms = _repair.count_structure_symptoms(r_page_dict)
             if r_nodes and r_symptoms["total"] < symptoms["total"] and r_section_count >= section_count:
                 print(
                     f"      [Repair] ✅ Using repaired structure: {strategy} -> {r_strategy}, "
                     f"sections {section_count} -> {r_section_count}, symptoms {symptoms['total']} -> {r_symptoms['total']}"
                 )
-                return r_nodes
+                return r_nodes, r_source
             print(f"      [Repair] Repaired result is not better (symptoms {r_symptoms['total']}, sections {r_section_count}) -> keeping the standard result.")
         except Exception as e:
             print(f"      [Repair] Repair mode failed ({e}) -> keeping the standard result.")
-        return page_nodes
+        return page_nodes, source
 
     def _process_pages_impl(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")):
         """
@@ -734,6 +899,9 @@ class BaseSOPProcessor:
         page_nodes = []
         crop_top_pct, crop_bottom_pct = self.detect_crop_thresholds(pdf_path)
         page_dict = {}
+        history_state = {"skipping": False, "resume_ids": set()}
+        integrity_source = {}
+        self._integrity_source = integrity_source
 
         with pdfplumber.open(pdf_path) as pdf:
             for page_num, page in enumerate(pdf.pages, start=1):
@@ -795,7 +963,15 @@ class BaseSOPProcessor:
 
                     page_text = "\n".join(page_content_blocks).strip()
 
-                page_text, hit_terminal_cutoff = self._truncate_terminal_sections(page_text)
+                # Revision-history sections are skipped (only that section; attachments and any
+                # later section are read normally). The state carries an open section to the next page.
+                extracted_text = page_text
+                history_state_before = dict(history_state)
+                page_text, skipped_history = self._skip_history_sections(page_text, history_state)
+                hit_terminal_cutoff = bool(skipped_history.strip())
+                # Source text of this page for the content integrity check (content_integrity.py).
+                # Removed again only for pages left out on purpose (contents / signature pages).
+                integrity_source[page_num] = {"extracted": extracted_text, "skipped": skipped_history}
 
                 page_text = self.sanitize_text(page_text)
                 
@@ -818,20 +994,19 @@ class BaseSOPProcessor:
                 # (e.g. titled "SOMMARIO"): numbered entries ending with leader dots + page number.
                 if _repair.is_repair_mode() and _repair.looks_like_toc_page(page_text):
                     print(f"      [Repair] Dropped Page {page_num}: Contents page")
+                    history_state.clear(); history_state.update(history_state_before)  # a contents page never opens a skip
+                    integrity_source.pop(page_num, None)
                     continue
 
                 # Semantic Drops (TOC & Signatures) routed to subclass implementations
                 if self._should_drop_page_semantics(page_num, page_text_lower, lines):
+                    history_state.clear(); history_state.update(history_state_before)  # a contents page never opens a skip
+                    integrity_source.pop(page_num, None)
                     continue
 
-                # Save whatever valid procedural text existed before the cutoff
+                # Save the page's procedural text (revision-history lines removed)
                 if page_text.strip():
                     page_dict[str(page_num)] = page_text.strip()
-
-                # 3. ABORT THE PIPELINE IF TAIL SECTION WAS REACHED
-                if hit_terminal_cutoff:
-                    # print(f"      [☠] Terminal tail section reached on Page {page_num}. Ignoring the rest of the PDF.")
-                    break
 
         # =============================================================
         # MULTI-STRATEGY ROUTING

@@ -57,6 +57,28 @@ def _mark_ingestion_failed(sop_id: str, filename: str, original_filename: str, r
         print(f"   ⚠️ Could not write the ingestion failure to the audit trail: {e}")
 
 
+def _run_content_integrity_check(file_path: str, sop_id: str, chunk_count: int, index_pipe) -> dict:
+    """Runs and stores the content integrity check of one indexed document (never raises)."""
+    from src.ingestion import content_integrity
+    try:
+        client = index_pipe.db_manager.client
+    except Exception as e:
+        client = None
+        print(f"   ⚠️ Content integrity check: no vector database client ({e})")
+    report = content_integrity.run_check(file_path, sop_id, chunk_count, client, CFG.COLLECTION_NAME)
+    try:
+        content_integrity.save_report(sop_id, report)
+    except Exception as e:
+        # Without a stored report the document counts as "not checked" and must be compared
+        # with the PDF before it can be approved.
+        print(f"   ⚠️ Content integrity report could not be saved for {sop_id}: {e}")
+    if report.get("status") == "ok":
+        print(f"   🔎 Content integrity: OK ({report.get('values_checked')} values, {report.get('lines_checked')} lines checked)")
+    else:
+        print(f"   🔎 Content integrity: {report.get('findings_total')} difference(s) to review before approval")
+    return report
+
+
 def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_instance=None, audit_context=None):
     """
     The Main Worker Function.
@@ -288,6 +310,12 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                 result_index = index_pipe.run(nodes)
                 
                 if result_index:
+                    # CONTENT INTEGRITY CHECK: the values and lines of the PDF pages are compared
+                    # with the text actually stored in the vector database for this document.
+                    # Differences block the signed approval until the reviewer has compared them
+                    # with the PDF (metadata review window).
+                    integrity_report = _run_content_integrity_check(file_path, sop_id, len(nodes), index_pipe)
+
                     # =================================================================
                     # APPROVAL GATE: ingestion NEVER activates a document.
                     # Its chunks were stored as 'PendingReview' (excluded from all AI
@@ -311,6 +339,12 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                         # Traceability: recorded only for documents structured by the repair-mode fallback
                         if nodes[0].metadata.get("structure_repair"):
                             indexed_details["structure_repair"] = nodes[0].metadata["structure_repair"]
+                        indexed_details["content_integrity"] = {
+                            "status": integrity_report.get("status"),
+                            "values_checked": integrity_report.get("values_checked"),
+                            "lines_checked": integrity_report.get("lines_checked"),
+                            "differences": integrity_report.get("findings_total"),
+                        }
                         log_audit_event(
                             event_category="INGESTION",
                             event_action="SOP_INDEXED",
@@ -341,6 +375,10 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
             traceback.print_exc()
             _mark_ingestion_failed(sop_id, filename, original_filename, f"Processing error: {e}", audit_context)
             continue
+        finally:
+            # release the source text kept for the content integrity check
+            from src.ingestion import content_integrity as _content_integrity
+            _content_integrity.take_source(file_path)
 
     # 6. Finalize
     print(">>> Ingestion Complete.")

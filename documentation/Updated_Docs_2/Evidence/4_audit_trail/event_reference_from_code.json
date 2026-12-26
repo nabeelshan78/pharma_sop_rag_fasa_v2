@@ -1,0 +1,508 @@
+[
+  {
+    "category": "AUTH",
+    "action": "LOGIN_SUCCESS",
+    "written_when": "A user signs in with correct credentials.",
+    "content": "IP address and device; no password.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:255 (login_for_access_token)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "LOGIN_FAILED",
+    "written_when": "A sign-in attempt with a wrong user name or password.",
+    "content": "Attempted user name; no password.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:170 (login_for_access_token)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "LOGOUT",
+    "written_when": "A user signs out.",
+    "content": "User, IP address, device.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:391 (logout)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "INITIAL_PASSWORD_CHANGE_REQUIRED",
+    "written_when": "Sign-in with the initial Super Admin password (no session issued).",
+    "content": "User.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:210 (login_for_access_token)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "PASSWORD_CHANGED_INITIAL",
+    "written_when": "The Super Admin replaces the initial password at the first sign-in.",
+    "content": "Whether the account was locked.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:99 (_complete_initial_password_change)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "PASSWORD_CHANGED_ADMIN_FORCED",
+    "written_when": "A user sets a new password after an administrator forced a reset.",
+    "content": "User.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:302 (reset_password)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "PASSWORD_CHANGED_EXPIRED",
+    "written_when": "A user replaces an expired password.",
+    "content": "User.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:348 (reset_password)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "PASSWORD_CHANGE_FAILED",
+    "written_when": "A password change is refused (wrong current password or emergency key).",
+    "content": "Reason.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:68 (_complete_initial_password_change)"
+    ]
+  },
+  {
+    "category": "AUTH",
+    "action": "GMP_SIGNATURE_FAILED",
+    "written_when": "An electronic signature is refused (wrong password, or signing for another user).",
+    "content": "Reason and context; no password.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:363 (verify_gmp_signature)",
+      "backend/src/api/routes_auth.py:376 (verify_gmp_signature)",
+      "backend/src/api/routes_sops_review.py:555 (update_sops_metadata)",
+      "backend/src/api/routes_sops_review.py:568 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "EMERGENCY_KEY_GENERATED",
+    "written_when": "First start of an installation: its unique emergency key is created.",
+    "content": "Key file name (never the key).",
+    "code_locations": [
+      "backend/src/auth/database.py:248 (init_db)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "EMERGENCY_KEY_REGENERATED",
+    "written_when": "A new emergency key is created on the server (the old one stops working).",
+    "content": "Key file name.",
+    "code_locations": [
+      "backend/src/auth/emergency_key.py:168 (regenerate_emergency_key)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "EMERGENCY_OVERRIDE_USED",
+    "written_when": "A locked Super Admin signs in with the installation's emergency key.",
+    "content": "Message.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:137 (login_for_access_token)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "USER_LOCKED_OUT",
+    "written_when": "Failed sign-ins or password changes reach max_failed_logins; the account is locked.",
+    "content": "Reason, threshold.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:84 (_complete_initial_password_change)",
+      "backend/src/api/routes_auth.py:331 (reset_password)",
+      "backend/src/api/routes_auth.py:188 (login_for_access_token)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "USER_FLAGGED_FOR_PASSWORD_RESET",
+    "written_when": "An administrator forces a user to set a new password.",
+    "content": "Target user.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:548 (force_user_reset)"
+    ]
+  },
+  {
+    "category": "SECURITY",
+    "action": "UNAUTHORIZED_ACCESS_ATTEMPT",
+    "written_when": "A user calls a function their role does not allow.",
+    "content": "Endpoint.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:466 (change_user_lock_status)",
+      "backend/src/api/routes_auth.py:524 (force_user_reset)",
+      "backend/src/api/routes_auth.py:565 (add_user)",
+      "backend/src/api/routes_auth.py:605 (remove_user)",
+      "backend/src/api/routes_sops_files.py:70 (delete_sop)",
+      "backend/src/api/routes_sops_review.py:56 (update_sop_status)",
+      "backend/src/api/routes_system.py:60 (update_sys_config)",
+      "backend/src/api/routes_system.py:325 (disaster_export)",
+      "backend/src/api/routes_system.py:378 (disaster_import)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_CREATED",
+    "written_when": "An administrator creates a user.",
+    "content": "New user, role, justification.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:588 (add_user)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_CREATION_FAILED",
+    "written_when": "A user cannot be created (e.g. name already exists).",
+    "content": "Reason.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:577 (add_user)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_DELETED",
+    "written_when": "An administrator deletes a user.",
+    "content": "Deleted user, justification.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:638 (remove_user)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_DELETION_FAILED",
+    "written_when": "A user deletion is refused.",
+    "content": "Reason.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:626 (remove_user)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_LOCK_STATUS_CHANGED",
+    "written_when": "An administrator locks or unlocks an account.",
+    "content": "Previous and new state, justification.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:506 (change_user_lock_status)"
+    ]
+  },
+  {
+    "category": "USER_MANAGEMENT",
+    "action": "USER_ACTIVATION_CHANGED",
+    "written_when": "An administrator activates or deactivates an account.",
+    "content": "Previous and new state, justification.",
+    "code_locations": [
+      "backend/src/api/routes_auth.py:448 (change_user_activation_status)"
+    ]
+  },
+  {
+    "category": "CONFIG",
+    "action": "UPDATE_<KEY>",
+    "written_when": "A system setting is changed (e.g. UPDATE_SESSION_TIMEOUT_MINUTES, UPDATE_ACTIVE_MODEL).",
+    "content": "Previous and new value, justification.",
+    "code_locations": [
+      "backend/src/api/routes_system.py:151 (update_sys_config)"
+    ]
+  },
+  {
+    "category": "CONFIG",
+    "action": "UPDATE_ADVANCED_CONFIG",
+    "written_when": "The AI tuning settings (prompts, retrieval parameters, prefixes) are saved.",
+    "content": "Changed values, justification.",
+    "code_locations": [
+      "backend/src/api/routes_system.py:201 (update_advanced_config)"
+    ]
+  },
+  {
+    "category": "CONFIG",
+    "action": "CONFIG_UPDATE_FAILED",
+    "written_when": "A setting change is refused or rolled back (e.g. the new AI model cannot be loaded).",
+    "content": "Key, attempted value, reason.",
+    "code_locations": [
+      "backend/src/api/routes_system.py:93 (update_sys_config)",
+      "backend/src/api/routes_system.py:122 (update_sys_config)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_UPLOADED",
+    "written_when": "A PDF is uploaded and registered with status Pending.",
+    "content": "Original file name, sop_id.",
+    "code_locations": [
+      "backend/src/api/routes_sops_files.py:52 (upload_sop)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_UPLOAD_REJECTED",
+    "written_when": "An uploaded file is identical (SHA-256) to a registered file and is skipped.",
+    "content": "File name, reason.",
+    "code_locations": [
+      "backend/src/api/routes_sops_files.py:32 (upload_sop)"
+    ]
+  },
+  {
+    "category": "INGESTION",
+    "action": "INGESTION_STARTED",
+    "written_when": "An ingestion run starts.",
+    "content": "User, justification.",
+    "code_locations": [
+      "backend/src/ingestion/task_runner.py:39 (ingestion_worker_wrapper)"
+    ]
+  },
+  {
+    "category": "INGESTION",
+    "action": "SOP_INDEXED",
+    "written_when": "A document was indexed (status PendingReview).",
+    "content": "Document number, title, version, sop_id; content integrity result (status, values and lines checked, differences).",
+    "code_locations": [
+      "backend/src/ingestion/pipeline.py:348 (run_ingestion_pipeline)"
+    ]
+  },
+  {
+    "category": "INGESTION",
+    "action": "SOP_INGESTION_FAILED",
+    "written_when": "A document yields no content, cannot be stored, or raises a processing error; status Failed.",
+    "content": "sop_id, file name, reason.",
+    "code_locations": [
+      "backend/src/ingestion/pipeline.py:42 (_mark_ingestion_failed)"
+    ]
+  },
+  {
+    "category": "INGESTION",
+    "action": "INGESTION_COMPLETED",
+    "written_when": "An ingestion run ends.",
+    "content": "AI and embedding model, collection, SHA-256 of every processed file, documents.",
+    "code_locations": [
+      "backend/src/ingestion/task_runner.py:102 (ingestion_worker_wrapper)"
+    ]
+  },
+  {
+    "category": "INGESTION",
+    "action": "INGESTION_FAILED",
+    "written_when": "An ingestion run stops with an error.",
+    "content": "Error, file hashes.",
+    "code_locations": [
+      "backend/src/ingestion/task_runner.py:126 (ingestion_worker_wrapper)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_CONTENT_DIFFERENCES_CONFIRMED",
+    "written_when": "In the signed review, the reviewer confirms the listed differences between the PDF and the indexed text.",
+    "content": "sop_id, file name, number of differences and the differences (page, value, PDF and indexed excerpts).",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:622 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_CONTENT_EXCLUDED",
+    "written_when": "In the signed review, the reviewer excludes a document because its indexed text differs from the PDF; status Failed.",
+    "content": "sop_id, file name, reason, differences.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:597 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_METADATA_UPDATED",
+    "written_when": "The reviewer changes a document number, title or version in the signed review.",
+    "content": "Old and new values, justification.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:748 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_APPROVED",
+    "written_when": "A PendingReview document is approved with the electronic signature.",
+    "content": "Previous/new status, verified metadata, note.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:883 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "AUTO_VERSION_DEACTIVATION",
+    "written_when": "An Active version is superseded by an approved newer version (or could not be restored after a failed approval).",
+    "content": "Superseded and approved version.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:911 (update_sops_metadata)",
+      "backend/src/api/routes_sops_review.py:830 (update_sops_metadata)",
+      "backend/src/indexing/vector_db.py:188 (_resolve_version_status)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_APPROVAL_ROLLED_BACK",
+    "written_when": "A database update failed during a signed approval; the approval of that document was undone.",
+    "content": "Reason, previous versions restored / not restored.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:848 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_METADATA_FINALIZED",
+    "written_when": "Every signed metadata review (always written).",
+    "content": "Signer, counts, documents, approvals, confirmed / excluded content differences.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:957 (update_sops_metadata)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_STATUS_CHANGED",
+    "written_when": "A document is switched between Active and Inactive (signed).",
+    "content": "Previous/new status, document, justification.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:151 (update_sop_status)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_STATUS_CHANGE_REJECTED",
+    "written_when": "A manual activation is refused by the one-active-version rule.",
+    "content": "Requested change, conflicting active version(s).",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:82 (update_sop_status)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_STATUS_CHANGE_FAILED",
+    "written_when": "A status change could not be stored (nothing changed).",
+    "content": "Reason, document.",
+    "code_locations": [
+      "backend/src/api/routes_sops_review.py:119 (_log_failure)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_DELETED",
+    "written_when": "A document is deleted (any status).",
+    "content": "Document details, justification.",
+    "code_locations": [
+      "backend/src/api/routes_sops_files.py:94 (delete_sop)"
+    ]
+  },
+  {
+    "category": "SOP",
+    "action": "SOP_DELETION_FAILED",
+    "written_when": "A deletion could not be completed (nothing removed, or the document left as Deleting).",
+    "content": "Reason, file name.",
+    "code_locations": [
+      "backend/src/api/routes_sops_files.py:107 (delete_sop)",
+      "backend/src/api/routes_sops_files.py:118 (delete_sop)"
+    ]
+  },
+  {
+    "category": "SYSTEM",
+    "action": "REGISTRY_CHECK_FAILED",
+    "written_when": "The SOP registry could not be read during retrieval; no document content was used (best effort).",
+    "content": "Error, chunks withheld.",
+    "code_locations": [
+      "backend/src/rag/retriever.py:347 (filter_nodes_by_registry_status)"
+    ]
+  },
+  {
+    "category": "AUDIT_ACCESS",
+    "action": "AUDIT_CHAIN_VERIFIED",
+    "written_when": "Verify Chain (Audit Trail page) or POST /audit/verify-chain.",
+    "content": "Result (INTACT/BROKEN), complete (true/false), records checked, broken links, last and expected last record, failed completeness checks.",
+    "code_locations": [
+      "backend/src/api/routes_chat_audit.py:446 (verify_audit_chain_endpoint)"
+    ]
+  },
+  {
+    "category": "AUDIT_ACCESS",
+    "action": "EXPORT_CSV",
+    "written_when": "The audit trail is exported as CSV.",
+    "content": "Filters used.",
+    "code_locations": [
+      "backend/src/api/routes_chat_audit.py:225 (export_audit_csv)"
+    ]
+  },
+  {
+    "category": "AUDIT_ACCESS",
+    "action": "EXPORT_PDF",
+    "written_when": "The audit trail is exported as PDF.",
+    "content": "Filters used.",
+    "code_locations": [
+      "backend/src/api/routes_chat_audit.py:315 (export_audit_pdf)"
+    ]
+  },
+  {
+    "category": "AUDIT_ACCESS",
+    "action": "METADATA_EXPORTED",
+    "written_when": "An SOP list (active SOPs or an ingestion batch) is exported from the dashboard.",
+    "content": "Export type, format.",
+    "code_locations": [
+      "backend/src/api/routes_chat_audit.py:77 (log_export_action)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "EXPORT_STARTED",
+    "written_when": "An administrator starts a system backup (export).",
+    "content": "User.",
+    "code_locations": [
+      "backend/src/api/routes_system.py:336 (disaster_export)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "EXPORT_COMPLETED",
+    "written_when": "The backup archive is sealed on disk, before it is downloaded.",
+    "content": "Archive name, size, time.",
+    "code_locations": [
+      "backend/src/disaster_recovery/exporter.py:288 (export_snapshot)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "IMPORT_STARTED",
+    "written_when": "An administrator starts a system restore.",
+    "content": "Archive file name, justification.",
+    "code_locations": [
+      "backend/src/api/routes_system.py:389 (disaster_import)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "IMPORT_COMPLETED",
+    "written_when": "The restored database, PDFs and vector index were verified against the backup (written into the restored database).",
+    "content": "Archive name and SHA-256, backup date, documents, vector points, verification summary, evidence file.",
+    "code_locations": [
+      "backend/src/disaster_recovery/importer.py:845 (_run_restore)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "IMPORT_FAILED",
+    "written_when": "A restore failed: rejected before any change, or rolled back after the swap.",
+    "content": "Reason, live data changed (yes/no), rollback verified, system locked, verification summary, evidence file.",
+    "code_locations": [
+      "backend/src/disaster_recovery/importer.py:887 (_finish_failure)",
+      "backend/src/disaster_recovery/importer.py:1005 (import_snapshot)"
+    ]
+  },
+  {
+    "category": "DISASTER_RECOVERY",
+    "action": "IMPORT_INTERRUPTED",
+    "written_when": "At start-up, a restore interrupted by a server stop is detected and recovered.",
+    "content": "Interrupted step, rollback verified, system locked.",
+    "code_locations": [
+      "backend/src/disaster_recovery/importer.py:1090 (recover_interrupted_restore)",
+      "backend/src/disaster_recovery/importer.py:1102 (recover_interrupted_restore)",
+      "backend/src/disaster_recovery/importer.py:1114 (recover_interrupted_restore)"
+    ]
+  }
+]

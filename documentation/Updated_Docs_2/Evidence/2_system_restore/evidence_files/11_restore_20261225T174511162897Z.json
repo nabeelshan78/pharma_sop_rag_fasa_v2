@@ -1,0 +1,17 @@
+{
+  "restore_id": "20261225T174511162897Z",
+  "archive_filename": "backup_B.tar.gz",
+  "started_utc": "2026-12-25T17:45:11.162897+00:00",
+  "steps": [
+    {
+      "step": "startup_recovery",
+      "at_utc": "2026-12-25T17:45:11.162897+00:00",
+      "interrupted_phase": "failed_locked"
+    }
+  ],
+  "checks": [],
+  "outcome": "locked_previous_data_not_verified",
+  "recovery_of_restore_id": "20261225T174509420489Z",
+  "message": "System locked at startup: a previous restore failed and its data could not be verified.",
+  "finished_utc": "2026-12-25T17:45:11.162897+00:00"
+}

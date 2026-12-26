@@ -88,7 +88,7 @@ const AuditPage = () => {
         try {
             const result = await verifyAuditChain();
             setChainResult(result);
-            if (result.intact) toast.success('Audit trail intact');
+            if (result.intact && result.complete !== false) toast.success('Audit trail intact and complete');
             else toast.error('Audit trail integrity problem found');
             loadLogs(); // show the new "AUDIT_CHAIN_VERIFIED" record
         } catch (err) {
@@ -193,8 +193,8 @@ const AuditPage = () => {
             </div>
 
             {chainResult && (
-                <div className={`p-4 rounded-2xl border flex items-start gap-3 ${chainResult.intact ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
-                    {chainResult.intact
+                <div className={`p-4 rounded-2xl border flex items-start gap-3 ${chainResult.intact && chainResult.complete !== false ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
+                    {chainResult.intact && chainResult.complete !== false
                         ? <ShieldCheck size={22} className="text-emerald-600 shrink-0 mt-0.5" />
                         : <ShieldAlert size={22} className="text-rose-600 shrink-0 mt-0.5" />}
                     <div className="flex-1 text-sm">
@@ -213,8 +213,24 @@ const AuditPage = () => {
                                 )}
                             </ul>
                         )}
+                        {Array.isArray(chainResult.completeness_checks) && (
+                            <div className="mt-2">
+                                <p className="font-bold">
+                                    {chainResult.complete
+                                        ? `Audit trail complete: the latest expected record #${chainResult.expected_last_record_id ?? '-'} is present and no record is missing.`
+                                        : 'Audit trail INCOMPLETE: records are missing.'}
+                                </p>
+                                <ul className="mt-1 space-y-0.5 text-xs">
+                                    {chainResult.completeness_checks.map((ch) => (
+                                        <li key={ch.check}>
+                                            {ch.passed ? '✓' : '✗'} {ch.check}{ch.detail ? ` — ${ch.detail}` : ''}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
                         <p className="text-xs opacity-75 mt-1">
-                            Checked {formatLocalDateTime(chainResult.checked_at_utc)} ({localOffset}). Every record's SHA-256 hash was recomputed and linked to the previous record.
+                            Checked {formatLocalDateTime(chainResult.checked_at_utc)} ({localOffset}). Every record's SHA-256 hash was recomputed and linked to the previous record; completeness was checked separately (continuous record ids and the latest expected record stored outside the database).
                         </p>
                     </div>
                     <button onClick={() => setChainResult(null)} title="Close" className="opacity-60 hover:opacity-100">

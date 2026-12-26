@@ -1,0 +1,136 @@
+[
+  {
+    "test": "1. Review window lists the content check per document",
+    "expected": "clean doc status ok; the two others show 1 difference with PDF and indexed excerpts",
+    "actual": {
+      "000000000000001": [
+        "ok",
+        0
+      ],
+      "000000000000002": [
+        "findings",
+        1
+      ],
+      "000000000000003": [
+        "findings",
+        1
+      ]
+    },
+    "passed": true
+  },
+  {
+    "test": "2. Signed approval with unresolved content differences",
+    "expected": "HTTP 409, nothing approved (all three stay PendingReview)",
+    "actual": {
+      "http": 409,
+      "statuses": [
+        "PendingReview",
+        "PendingReview",
+        "PendingReview"
+      ],
+      "detail": "Nothing was approved. Content differences between the PDF and the indexed text must be compared with the PDF and confirm"
+    },
+    "passed": true
+  },
+  {
+    "test": "3. Reviewer confirms the differences of one document and excludes the other",
+    "expected": "HTTP 200; clean + confirmed documents Active; excluded document Failed in registry and vector store; decisions stored with the signer; audit SOP_CONTENT_DIFFERENCES_CONFIRMED, SOP_CONTENT_EXCLUDED, SOP_APPROVED x2",
+    "actual": {
+      "http": 200,
+      "registry": {
+        "000000000000001": "Active",
+        "000000000000002": "Active",
+        "000000000000003": "Failed"
+      },
+      "vector_store": {
+        "000000000000001": "Active",
+        "000000000000002": "Active",
+        "000000000000003": "Failed"
+      },
+      "decisions": {
+        "000000000000001": [
+          null,
+          null
+        ],
+        "000000000000002": [
+          "qa_reviewer",
+          "confirmed"
+        ],
+        "000000000000003": [
+          "qa_reviewer",
+          "excluded"
+        ]
+      },
+      "audit": [
+        "SOP_CONTENT_EXCLUDED",
+        "SOP_CONTENT_DIFFERENCES_CONFIRMED",
+        "SOP_APPROVED",
+        "SOP_APPROVED",
+        "SOP_METADATA_FINALIZED"
+      ]
+    },
+    "passed": true
+  },
+  {
+    "test": "3b. Refusal after the signature (number already used) leaves exclusions unapplied",
+    "expected": "HTTP 409; the document to be excluded is still PendingReview with no stored decision",
+    "actual": {
+      "http": 409,
+      "status": "PendingReview",
+      "stored_decision": null
+    },
+    "passed": true
+  },
+  {
+    "test": "3c. A later 'exclude' overrides an earlier confirmation",
+    "expected": "HTTP 200; document Failed (not approved)",
+    "actual": {
+      "http": 200,
+      "status": "Failed"
+    },
+    "passed": true
+  },
+  {
+    "test": "4. Original PDF for the reviewer",
+    "expected": "200 application/pdf for QA; 403 for Operator role; invalid id refused",
+    "actual": {
+      "qa": [
+        200,
+        "application/pdf"
+      ],
+      "operator": 403,
+      "invalid_id": 404
+    },
+    "passed": true
+  },
+  {
+    "test": "5. Maintenance lock (failed restore)",
+    "expected": "chat 503, upload 503, health reports maintenance, sign-in still works",
+    "actual": {
+      "chat": 503,
+      "upload": 503,
+      "health_maintenance": true,
+      "login": 200
+    },
+    "passed": true
+  },
+  {
+    "test": "6. Audit trail completeness (independent of the chain)",
+    "expected": "before: intact + complete; after deleting the newest record: chain still 'intact' but completeness FAILS",
+    "actual": {
+      "before": [
+        true,
+        true
+      ],
+      "after_delete_newest": [
+        true,
+        false
+      ],
+      "failed_checks": [
+        "No newest record removed (highest id ever assigned is present)",
+        "Latest expected record (completeness anchor) is present and unchanged"
+      ]
+    },
+    "passed": true
+  }
+]

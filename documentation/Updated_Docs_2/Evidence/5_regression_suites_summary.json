@@ -1,0 +1,62 @@
+{
+  "description": "Automated suites of earlier fixes, re-run on the new version (temporary databases; synthetic data).",
+  "suites": [
+    {
+      "suite": "document number and header search (fix 13)",
+      "passed": 34,
+      "failed": 0
+    },
+    {
+      "suite": "audit trail write lock and chain verifier (fix 14)",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "suite": "Verify Chain endpoint",
+      "passed": 6,
+      "failed": 0
+    },
+    {
+      "suite": "version order fallback and fail-closed retrieval (fixes 15, 16)",
+      "passed": 41,
+      "failed": 0
+    },
+    {
+      "suite": "approval/deletion rollback and one-active-version index (fixes 17, 18)",
+      "passed": 24,
+      "failed": 0
+    },
+    {
+      "suite": "Failed safety net (fix 19)",
+      "passed": 13,
+      "failed": 0
+    },
+    {
+      "suite": "review fixes",
+      "passed": 10,
+      "failed": 0
+    },
+    {
+      "suite": "retrieval chain (document header in context)",
+      "passed": "chain OK",
+      "failed": 0
+    },
+    {
+      "suite": "citation section titles",
+      "passed": 71,
+      "failed": 0
+    },
+    {
+      "suite": "retrieval debug file names",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "suite": "clean-question rerank and debug files (fix 20)",
+      "passed": 10,
+      "failed": 2,
+      "note": "the 2 failures are expected: the suite checks the old default (setting OFF); the setting is ON by default since fix 20, as agreed"
+    }
+  ],
+  "note_on_new_approval_rule": "suites that sign an approval predate the content check; they were run with the content-check decision treated as given, everything else unchanged"
+}

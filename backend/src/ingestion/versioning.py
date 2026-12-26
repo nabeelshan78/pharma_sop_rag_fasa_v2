@@ -150,7 +150,7 @@ if __name__ == "__main__":
 #     def extract_sop_metadata_from_header(text: str) -> dict:
 #         """
 #         Extracts metadata specifically from compressed SOP headers.
-#         Example target: 'Number: SUP-011503 Revision 01 Status: Release \n GRUNENTHAL Title: C&Q...'
+#         Example target: 'Number: SUP-000789 Revision 01 Status: Release \n COMPANY Title: C&Q...'
 #         """
 #         metadata = {
 #             "document_number": None, 
@@ -178,7 +178,7 @@ if __name__ == "__main__":
 
 #         # 3. Extract Document Title
 #         # Looks for "Title:" and captures everything after it until the end of the line.
-#         # This completely ignores OCR artifacts or company names like "GRUNENTHAL" preceding "Title:"
+#         # This completely ignores OCR artifacts or company names preceding "Title:"
 #         title_match = re.search(r"Title:\s*([^\n]+)", header_text, re.IGNORECASE)
 #         if title_match:
 #             metadata["document_title"] = title_match.group(1).strip()

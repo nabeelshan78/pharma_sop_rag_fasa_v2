@@ -1,0 +1,65 @@
+{
+  "restore_id": "20261225T174505888676Z",
+  "archive_filename": "backup_B_badsnapshot.tar.gz",
+  "started_utc": "2026-12-25T17:45:05.888676+00:00",
+  "steps": [
+    {
+      "step": "archive_extracted",
+      "at_utc": "2026-12-25T17:45:05.921260+00:00"
+    },
+    {
+      "step": "check_incoming_database",
+      "at_utc": "2026-12-25T17:45:05.926253+00:00"
+    },
+    {
+      "step": "check_incoming_files",
+      "at_utc": "2026-12-25T17:45:05.931023+00:00"
+    },
+    {
+      "step": "stage_vector_index",
+      "at_utc": "2026-12-25T17:45:06.408076+00:00",
+      "collection": "fasa_dr_test__restore_staging"
+    }
+  ],
+  "checks": [
+    {
+      "check": "archive structure and manifest checksums",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming database: integrity check, required tables, intact audit chain",
+      "passed": true,
+      "detail": {
+        "integrity_check": "ok",
+        "audit_chain_records": 3,
+        "audit_chain_last_record_id": 3
+      }
+    },
+    {
+      "check": "incoming PDFs: present and identical (SHA-256) to the registry",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "check": "incoming vector snapshot accepted by Qdrant (staging)",
+      "passed": false,
+      "detail": "Qdrant rejected the snapshot for 'fasa_dr_test__restore_staging': HTTP 500 — {\"status\":{\"error\":\"Service internal error: File IO error: Failed to read tar archive, unable to read next entry: other error\"},\"time\":0.005231835}"
+    }
+  ],
+  "outcome": "rejected_no_changes",
+  "archive_sha256": "f3562a643bd3a4d077511777b3ca5eae343552e27274c1973104d7ad60d2b570",
+  "manifest": {
+    "fasa_export_version": "1.0",
+    "app_name": "FASA - Fast AI SOP Assistant",
+    "exported_at_utc": "2026-12-25T17:44:01.476177+00:00",
+    "collection_name": "fasa_dr_test",
+    "checksums": {
+      "sqlite_db": "783f2303e3bc692ab5a3d53f19ad3ec1636e8011e25f1b0fa2b4112e209723d6",
+      "qdrant_snapshot": "7f43a44d33918763b61d8f9c5cc7dec9eb22c8afd15fd20e1bbe36eea16e3fdb"
+    }
+  },
+  "failure_reason": "Qdrant rejected the backup's vector snapshot. Nothing was changed. Qdrant rejected the snapshot for 'fasa_dr_test__restore_staging': HTTP 500 — {\"status\":{\"error\":\"Service internal error: File IO error: Failed to read tar archive, unable to read next entry: other error\"},\"time\":0.005231835}",
+  "message": "The backup was not restored and nothing was changed. Qdrant rejected the backup's vector snapshot. Nothing was changed. Qdrant rejected the snapshot for 'fasa_dr_test__restore_staging': HTTP 500 — {\"status\":{\"error\":\"Service internal error: File IO error: Failed to read tar archive, unable to read next entry: other error\"},\"time\":0.005231835}",
+  "finished_utc": "2026-12-25T17:45:06.482202+00:00"
+}

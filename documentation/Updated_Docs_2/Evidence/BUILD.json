@@ -1,0 +1,87 @@
+{
+  "base_commit": "93b3f15",
+  "changed_files": [
+    {
+      "file": "backend/src/api/core.py",
+      "sha256": "09e96cde7a68b2348624cc64d19a4af92725889098b8207f00a005b91b1dd076"
+    },
+    {
+      "file": "backend/src/api/routes_chat_audit.py",
+      "sha256": "ed54d7da49d911f62bf53079e00425dc1856159d77cbf2531e71c3c5bdfb1bb4"
+    },
+    {
+      "file": "backend/src/api/routes_sops_files.py",
+      "sha256": "74f83d22a160fb885e48bb634ed10bc37f908f8c6481eba63ca1455864c35972"
+    },
+    {
+      "file": "backend/src/api/routes_sops_review.py",
+      "sha256": "22277bc1643c44eefce30192003e80c369011a8679e3e9e247742547ebb40f98"
+    },
+    {
+      "file": "backend/src/api/routes_system.py",
+      "sha256": "43bfa7c82d7984f0faabbf03ccaa057f34a333788d31ffcfa2eb0c3bffb4359f"
+    },
+    {
+      "file": "backend/src/audit/anchor.py",
+      "sha256": "3c7115af6e872e9cc93f53e8dee210588be26f90865cfd666d1976647dcdf0dd"
+    },
+    {
+      "file": "backend/src/audit/logger.py",
+      "sha256": "a226220205acf28eb383d19f7924afc50bbd744bff6cfeb5eb4824850df4224c"
+    },
+    {
+      "file": "backend/src/audit/verify_chain.py",
+      "sha256": "59dbb664df1520dad01c16174c3042f062a9efc64e3efec57cda5fffd5cd4d9c"
+    },
+    {
+      "file": "backend/src/auth/database.py",
+      "sha256": "8dc5b8b7ba06b544a3b36b5d26c027625dfa02ba656c442dde8f7cabec4f9055"
+    },
+    {
+      "file": "backend/src/disaster_recovery/importer.py",
+      "sha256": "416b3a33c3cea4b669b520e1c75a873d48bc6ca5f1ba260e1bc51bfea4032647"
+    },
+    {
+      "file": "backend/src/ingestion/cleaner.py",
+      "sha256": "bcb6fe595fb2f87b52511c8807dece5b8e5ba247e7db108eb68f426e6fa0fe20"
+    },
+    {
+      "file": "backend/src/ingestion/content_integrity.py",
+      "sha256": "36859bb564001fc10b6357f3d3a1e5dd835885bf3d332eff5213c9db1eb25489"
+    },
+    {
+      "file": "backend/src/ingestion/metadata_extractor.py",
+      "sha256": "4e90826c006bddc0bef58d648d3cda360fcc7ee97d3c2b8b4093e2d9e4eac239"
+    },
+    {
+      "file": "backend/src/ingestion/pipeline.py",
+      "sha256": "aee8eec3e62b9741645db8f1fb227a4b963d2fb262325554068546b6ab507868"
+    },
+    {
+      "file": "backend/src/ingestion/process_languages.py",
+      "sha256": "bfb9033dea6d4683b445438d5c4ca12a83dffb7e15b07a1f813c346c899282cf"
+    },
+    {
+      "file": "backend/src/ingestion/versioning.py",
+      "sha256": "740502860f53edfd6f5b7dedad57ca19df9966ab04102dca2de7defee3841a6c"
+    },
+    {
+      "file": "frontend/src/components/MetadataEditModal.jsx",
+      "sha256": "3a05718cda512491c344228f331973c8bd8ff7d98045d5e967b56644a5bab830"
+    },
+    {
+      "file": "frontend/src/pages/AuditPage.jsx",
+      "sha256": "4bba3325b6b1170438e2ef0b673e10e2191edf7fd88322a0fd0b7e66e3088f29"
+    },
+    {
+      "file": "frontend/src/pages/SystemConfigPage.jsx",
+      "sha256": "34d943c4b02a8f328cd2896ae2be8fcf267252ac1cc0f267ce04a0b333cb7e9b"
+    },
+    {
+      "file": "frontend/src/services/api.js",
+      "sha256": "0d29259ba7bf62c50b956daec87a817b88a0f42a031c40dd8dd62345185d98b9"
+    }
+  ],
+  "created_utc": "2026-12-25T18:11:27.869388+00:00",
+  "note": "The delivery commit hash and the SHA-256 of the delivery zip identify the build; they are given in the delivery message."
+}

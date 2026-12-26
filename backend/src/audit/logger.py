@@ -110,8 +110,16 @@ def log_audit_event(
                 event_category, event_action, previous_value, new_value, justification,
                 details_str, new_hash
             ))
+            record_id = c.lastrowid
             c.execute("COMMIT")
             in_transaction = False
+            # Completeness anchor ("latest expected record", stored outside the database).
+            # Never makes the audit write fail.
+            try:
+                from src.audit.anchor import update_anchor
+                update_anchor(record_id, new_hash, timestamp_utc)
+            except Exception as anchor_err:
+                print(f"[WARN] Audit completeness anchor not updated: {anchor_err}")
             return event_id
         except Exception as e:
             last_error = e

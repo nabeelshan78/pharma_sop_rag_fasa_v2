@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Edit3, FileText, Settings, Layers, PenTool, ShieldCheck } from 'lucide-react';
-import { updateSopsMetadata } from '../services/api';
+import { Edit3, FileText, Settings, Layers, PenTool, ShieldCheck, AlertTriangle, CheckCircle2, ExternalLink } from 'lucide-react';
+import { updateSopsMetadata, openSopPdf } from '../services/api';
 import GmpSignatureModal from './GmpSignatureModal';
 import toast from 'react-hot-toast';
 
@@ -49,18 +49,38 @@ const metadataProblems = (row) => {
   return problems;
 };
 
+// CONTENT INTEGRITY — mirrors the backend rule in PUT /sops/metadata: a document whose indexed
+// text differs from its PDF (or could not be checked) needs the reviewer's decision before signing.
+const hasContentDifferences = (row) =>
+  row.status === 'PendingReview' && row.content_integrity && row.content_integrity.status !== 'ok';
+// A decision is required unless one was already signed in an earlier (unfinished) review.
+const needsContentDecision = (row) => hasContentDifferences(row) && !row.content_integrity.review_decision;
+
+const FINDING_LABELS = { VALUE: 'Value', TEXT: 'Text line', CHUNKS: 'Stored chunks', CHECK_ERROR: 'Check' };
+
 const MetadataEditModal = ({ open, sops, onFinalized }) => {
   const [formData, setFormData] = useState([]);
   const [saving, setSaving] = useState(false);
   const [signOpen, setSignOpen] = useState(false);
+  const [contentDecisions, setContentDecisions] = useState({}); // sop_id -> 'confirmed' | 'excluded'
 
   useEffect(() => {
     if (open && sops) {
       setFormData(sops.map(s => ({ ...s })));
       setSignOpen(false);
       setSaving(false);
+      setContentDecisions({});
     }
   }, [open, sops]);
+
+  const handleOpenPdf = async (sopId, page) => {
+    try {
+      await openSopPdf(sopId, page);
+    } catch (err) {
+      console.error(err);
+      toast.error('The PDF could not be opened.');
+    }
+  };
 
   if (!open) return null;
 
@@ -83,8 +103,10 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
     );
   };
 
-  const problemsByRow = formData.map((row, idx) => (rowNeedsCheck(row, idx) ? metadataProblems(row) : {}));
+  const isExcluded = (row) => contentDecisions[row.sop_id] === 'excluded';
+  const problemsByRow = formData.map((row, idx) => (rowNeedsCheck(row, idx) && !isExcluded(row) ? metadataProblems(row) : {}));
   const invalidCount = problemsByRow.filter(p => Object.keys(p).length > 0).length;
+  const undecidedCount = formData.filter(row => needsContentDecision(row) && !contentDecisions[row.sop_id]).length;
 
   // Values exactly as entered (trimmed). No placeholder values are invented: missing
   // metadata must be filled in by the reviewer (the backend rejects it otherwise).
@@ -102,6 +124,10 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
       toast.error("Please fill in the highlighted metadata fields before signing.");
       return;
     }
+    if (undecidedCount > 0) {
+      toast.error("Please compare the listed content differences with the PDF and choose an option for each document.");
+      return;
+    }
     setSignOpen(true);
   };
 
@@ -115,11 +141,14 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
 
     setSaving(true);
     try {
+      const decisions = formData
+        .filter(row => hasContentDifferences(row) && contentDecisions[row.sop_id])
+        .map(row => ({ sop_id: row.sop_id, decision: contentDecisions[row.sop_id] }));
       const result = await updateSopsMetadata(buildUpdates(), {
         username: credentials.username,
         password: credentials.password,
         justification
-      });
+      }, decisions);
       toast.success("Metadata approved and signed successfully");
       // e.g. a version approved as Inactive because its order against the active version is unclear
       (result?.notices || []).forEach((notice) => toast(notice, { icon: '⚠️', duration: 15000 }));
@@ -223,6 +252,80 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                         {problems.version && <p className="mt-1.5 text-[11px] font-semibold text-rose-400">{problems.version}</p>}
                       </div>
                     </div>
+
+                    {/* Content integrity: PDF text compared with the text stored for the AI */}
+                    {row.status === 'PendingReview' && row.content_integrity && (
+                      row.content_integrity.status === 'ok' ? (
+                        <p className="mt-5 text-xs text-emerald-300/90 flex items-center gap-2">
+                          <CheckCircle2 size={14} className="flex-shrink-0" />
+                          Content check passed: the values and text lines of the PDF were found unchanged in the indexed text
+                          {row.content_integrity.values_checked != null ? ` (${row.content_integrity.values_checked} values, ${row.content_integrity.lines_checked} lines checked)` : ''}.
+                        </p>
+                      ) : (
+                        <div className={`mt-5 rounded-xl border p-4 ${contentDecisions[row.sop_id] ? 'border-slate-700 bg-[#1C2333]' : 'border-amber-500/50 bg-amber-500/5'}`}>
+                          <div className="flex items-start gap-2 mb-3">
+                            <AlertTriangle size={16} className="text-amber-400 flex-shrink-0 mt-0.5" />
+                            <div className="flex-1">
+                              <p className="text-sm font-semibold text-amber-200">
+                                Content check: {row.content_integrity.findings_total} difference{row.content_integrity.findings_total === 1 ? '' : 's'} between the PDF and the indexed text
+                              </p>
+                              <p className="text-xs text-slate-400 mt-0.5">
+                                Compare each excerpt with the PDF before signing. A difference can change an instruction (e.g. a range, a unit or a value).
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPdf(row.sop_id)}
+                              className="flex-shrink-0 text-xs font-semibold text-indigo-300 hover:text-indigo-200 flex items-center gap-1"
+                            >
+                              <ExternalLink size={13} /> Open PDF
+                            </button>
+                          </div>
+                          <ul className="space-y-2 max-h-60 overflow-y-auto custom-scrollbar pr-1">
+                            {(row.content_integrity.findings || []).map((f) => (
+                              <li key={f.id} className="rounded-lg bg-[#151A28] border border-slate-800 p-3 text-xs">
+                                <div className="flex items-center gap-2 mb-1">
+                                  <span className="font-bold text-amber-300">{FINDING_LABELS[f.kind] || f.kind}{f.expected ? `: ${f.expected}` : ''}</span>
+                                  {f.page && (
+                                    <button type="button" onClick={() => handleOpenPdf(row.sop_id, f.page)}
+                                      className="ml-auto text-indigo-300 hover:text-indigo-200 flex items-center gap-1">
+                                      <ExternalLink size={12} /> PDF page {f.page}
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-slate-400">{f.message}</p>
+                                {f.pdf_excerpt && <p className="mt-1 text-slate-300"><span className="text-slate-500 font-semibold">PDF: </span>{f.pdf_excerpt}</p>}
+                                {(f.kind === 'VALUE' || f.kind === 'TEXT') && (
+                                  <p className="mt-0.5 text-slate-300"><span className="text-slate-500 font-semibold">Indexed: </span>{f.indexed_excerpt || 'not found'}</p>
+                                )}
+                              </li>
+                            ))}
+                            {row.content_integrity.findings_total > (row.content_integrity.findings || []).length && (
+                              <li className="text-xs text-slate-400">… and {row.content_integrity.findings_total - row.content_integrity.findings.length} more (see the PDF).</li>
+                            )}
+                          </ul>
+                          <div className="mt-3 space-y-2">
+                            {row.content_integrity.review_decision && !contentDecisions[row.sop_id] && (
+                              <p className="text-xs text-slate-400">
+                                Already {row.content_integrity.review_decision} by {row.content_integrity.reviewed_by} in an earlier signing; you may change the decision below.
+                              </p>
+                            )}
+                            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                              <input type="radio" name={`content-${row.sop_id}`} disabled={saving}
+                                checked={contentDecisions[row.sop_id] === 'confirmed'}
+                                onChange={() => setContentDecisions(d => ({ ...d, [row.sop_id]: 'confirmed' }))} />
+                              <span>I compared every listed excerpt with the PDF: the indexed text keeps the meaning of the PDF. Approve this document.</span>
+                            </label>
+                            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                              <input type="radio" name={`content-${row.sop_id}`} disabled={saving}
+                                checked={contentDecisions[row.sop_id] === 'excluded'}
+                                onChange={() => setContentDecisions(d => ({ ...d, [row.sop_id]: 'excluded' }))} />
+                              <span>Do not approve: exclude this document (it is set to Failed and is never used by the AI; delete it in SOP Management).</span>
+                            </label>
+                          </div>
+                        </div>
+                      )
+                    )}
                   </div>
                   );
                 })}
@@ -240,12 +343,17 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                       Document number, title and version are required: {invalidCount} document{invalidCount === 1 ? ' needs' : 's need'} correction before signing.
                     </span>
                   )}
+                  {undecidedCount > 0 && (
+                    <span className="block mt-1 font-semibold text-amber-300">
+                      Content differences: {undecidedCount} document{undecidedCount === 1 ? ' needs' : 's need'} your decision before signing.
+                    </span>
+                  )}
                 </span>
               </p>
               <button
                 type="button"
                 onClick={handleRequestSignature}
-                disabled={saving || invalidCount > 0}
+                disabled={saving || invalidCount > 0 || undecidedCount > 0}
                 className="px-8 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-[0_0_15px_rgba(79,70,229,0.4)] hover:shadow-[0_0_25px_rgba(79,70,229,0.6)] transition-all flex items-center justify-center gap-2 flex-shrink-0 disabled:opacity-70 disabled:cursor-not-allowed"
               >
                 {saving ? <span className="animate-spin border-2 border-white/30 border-t-white rounded-full w-4 h-4" /> : <PenTool size={18} />}

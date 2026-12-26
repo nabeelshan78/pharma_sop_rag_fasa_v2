@@ -88,7 +88,7 @@ def extract_from_form_fields(pdf_path: str) -> dict:
 
 def extract_from_title_page(text: str) -> dict:
     """
-    Parses the standard Grünenthal / pharma SOP title page.
+    Parses the standard pharma SOP title page.
     Labels are always English regardless of document language.
 
     Returns a dict with keys: document_number, document_title, version_number

@@ -122,6 +122,20 @@ def init_db(root_password=None):
     # 2.6 One active version per document (database-level constraint)
     _ensure_one_active_version_index(c)
 
+    # 2.7 Content integrity check results per document (see src/ingestion/content_integrity.py):
+    # differences between the PDF text and the indexed text, and the reviewer's decision.
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS content_integrity (
+            sop_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            checked_at TEXT NOT NULL,
+            report_json TEXT NOT NULL,
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            review_decision TEXT
+        )
+    ''')
+
     # 3. Audit Logs Table (Tamper-Evident Ledger)
     c.execute('''
         CREATE TABLE IF NOT EXISTS audit_logs (
@@ -484,6 +498,10 @@ def delete_document_record(sop_id):
     try:
         c = conn.cursor()
         c.execute("DELETE FROM documents WHERE sop_id = ?", (sop_id,))
+        try:
+            c.execute("DELETE FROM content_integrity WHERE sop_id = ?", (sop_id,))
+        except sqlite3.OperationalError:
+            pass  # table not present (database restored from an older backup)
         conn.commit()
     except Exception:
         conn.rollback()

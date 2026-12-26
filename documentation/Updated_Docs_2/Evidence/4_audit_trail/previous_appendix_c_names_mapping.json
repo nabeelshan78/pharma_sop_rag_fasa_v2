@@ -1,0 +1,92 @@
+[
+  {
+    "previous_name": "ACCOUNT_LOCKED",
+    "previous_category": "AUTH",
+    "event_written_by_the_code": "USER_LOCKED_OUT",
+    "category": "SECURITY"
+  },
+  {
+    "previous_name": "ACCOUNT_UNLOCKED",
+    "previous_category": "AUTH",
+    "event_written_by_the_code": "USER_LOCK_STATUS_CHANGED",
+    "category": "USER_MANAGEMENT"
+  },
+  {
+    "previous_name": "PASSWORD_CHANGED",
+    "previous_category": "AUTH",
+    "event_written_by_the_code": "PASSWORD_CHANGED_EXPIRED / PASSWORD_CHANGED_ADMIN_FORCED",
+    "category": "AUTH"
+  },
+  {
+    "previous_name": "PASSWORD_RESET_FORCED",
+    "previous_category": "AUTH",
+    "event_written_by_the_code": "USER_FLAGGED_FOR_PASSWORD_RESET",
+    "category": "SECURITY"
+  },
+  {
+    "previous_name": "UPLOAD_PENDING",
+    "previous_category": "SOP",
+    "event_written_by_the_code": "SOP_UPLOADED",
+    "category": "SOP"
+  },
+  {
+    "previous_name": "INGESTION_SUCCESS",
+    "previous_category": "SOP",
+    "event_written_by_the_code": "SOP_INDEXED (per document) and INGESTION_COMPLETED (per run)",
+    "category": "INGESTION"
+  },
+  {
+    "previous_name": "METADATA_UPDATED",
+    "previous_category": "SOP",
+    "event_written_by_the_code": "SOP_METADATA_UPDATED",
+    "category": "SOP"
+  },
+  {
+    "previous_name": "DELETED_ACTIVE",
+    "previous_category": "SOP",
+    "event_written_by_the_code": "SOP_DELETED",
+    "category": "SOP"
+  },
+  {
+    "previous_name": "DELETED_QUARANTINED",
+    "previous_category": "SOP",
+    "event_written_by_the_code": "SOP_DELETED (one event for every status)",
+    "category": "SOP"
+  },
+  {
+    "previous_name": "CONFIG_UPDATED",
+    "previous_category": "CONFIG",
+    "event_written_by_the_code": "UPDATE_<KEY> (e.g. UPDATE_SESSION_TIMEOUT_MINUTES) and UPDATE_ADVANCED_CONFIG",
+    "category": "CONFIG"
+  },
+  {
+    "previous_name": "FEATURE_FLAG_TOGGLED",
+    "previous_category": "CONFIG",
+    "event_written_by_the_code": "UPDATE_<KEY> (e.g. UPDATE_QUERY_REWRITE_ENABLED)",
+    "category": "CONFIG"
+  },
+  {
+    "previous_name": "SNAPSHOT_EXPORTED",
+    "previous_category": "SYSTEM",
+    "event_written_by_the_code": "EXPORT_STARTED and EXPORT_COMPLETED",
+    "category": "DISASTER_RECOVERY"
+  },
+  {
+    "previous_name": "SYSTEM_RESTORE_STARTED",
+    "previous_category": "SYSTEM",
+    "event_written_by_the_code": "IMPORT_STARTED",
+    "category": "DISASTER_RECOVERY"
+  },
+  {
+    "previous_name": "SYSTEM_RESTORE_SUCCESS",
+    "previous_category": "SYSTEM",
+    "event_written_by_the_code": "IMPORT_COMPLETED",
+    "category": "DISASTER_RECOVERY"
+  },
+  {
+    "previous_name": "SYSTEM_RESTORE_FAILED",
+    "previous_category": "SYSTEM",
+    "event_written_by_the_code": "IMPORT_FAILED (and IMPORT_INTERRUPTED after a server stop)",
+    "category": "DISASTER_RECOVERY"
+  }
+]

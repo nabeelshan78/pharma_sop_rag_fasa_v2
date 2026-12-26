@@ -202,14 +202,34 @@ export const importSnapshot = async (file, justification, onProgress) => {
  * @param {Array}  updates   - [{ sop_id, doc_number, title, version }]
  * @param {Object} signature - { username, password, justification }
  */
-export const updateSopsMetadata = async (updates, signature) => {
+export const updateSopsMetadata = async (updates, signature, contentDecisions = []) => {
     const response = await api.put('/sops/metadata', {
         updates,
         username: signature.username,
         password: signature.password,
-        justification: signature.justification
+        justification: signature.justification,
+        // [{ sop_id, decision: 'confirmed' | 'excluded' }] for documents with content differences
+        content_decisions: contentDecisions
     });
     return response.data;
+};
+
+/**
+ * Opens the original PDF of a document in a new browser tab (at a page, if given),
+ * so the reviewer can compare excerpts with the PDF.
+ */
+export const openSopPdf = async (sopId, page) => {
+  const win = window.open('', '_blank');
+  try {
+    const res = await api.get(`/sops/${encodeURIComponent(sopId)}/pdf`, { responseType: 'blob' });
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+    const target = page ? `${url}#page=${page}` : url;
+    if (win) win.location.href = target; else window.open(target, '_blank');
+    setTimeout(() => window.URL.revokeObjectURL(url), 5 * 60 * 1000);
+  } catch (err) {
+    if (win) win.close();
+    throw err;
+  }
 };
 
 export const acknowledgeIngest = async () => {
