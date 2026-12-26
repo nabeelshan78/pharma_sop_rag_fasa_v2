@@ -18,6 +18,42 @@ from src.auth.database import get_config
 logger = logging.getLogger(__name__)
 
 
+# ---------------------------------------------------------------------------
+# PDF character codes "(cid:NN)"
+# ---------------------------------------------------------------------------
+# Some PDFs write the title-page values (number, title, revision) with fonts that have no
+# character map, so the PDF library returns "(cid:66)(cid:97)(cid:99)..." instead of "Bac...".
+# For such fonts the codes are either the character codes themselves (66 = "B") or Word's
+# glyph numbering, shifted by 29 (3 = " ", 40 = "E"). A run of codes is decoded only if the
+# result is clean, readable text; otherwise it is left unchanged. Used for METADATA ONLY.
+_CID_RUN = re.compile(r"(?:\(cid:\d+\))+")
+_CID_CODE = re.compile(r"\(cid:(\d+)\)")
+_CID_OFFSETS = (0, 29)
+
+
+def _decode_cid_run(codes):
+    for offset in _CID_OFFSETS:
+        chars = [n + offset for n in codes]
+        if not all(32 <= c <= 126 or 160 <= c <= 255 for c in chars):
+            continue
+        text = "".join(chr(c) for c in chars)
+        readable = sum(ch.isalnum() or ch in " -./,():'&" for ch in text)
+        if readable >= 0.9 * len(text) and any(ch.isalnum() for ch in text):
+            return text
+    return None
+
+
+def decode_cid_text(text):
+    """Replaces runs of "(cid:NN)" codes by the characters they stand for, when that is unambiguous."""
+    if not text or "(cid:" not in text:
+        return text
+
+    def _replace(m):
+        decoded = _decode_cid_run([int(n) for n in _CID_CODE.findall(m.group(0))])
+        return decoded if decoded is not None else m.group(0)
+    return _CID_RUN.sub(_replace, text)
+
+
 def _clean_document_title(title: str) -> str:
     """
     Strips known document numbers and version numbers from the end of the title.
@@ -27,7 +63,7 @@ def _clean_document_title(title: str) -> str:
         return title
         
     cleaned = title.strip()
-    version_pattern = r"(?:\s*[-_:]*\s*(?:ver(?:sion)?|rev(?:ision)?|v)\.?\s*\d[\d.]*)$"
+    version_pattern = r"(?:\s*[-_:]*\s*(?<![^\W\d_])(?:ver(?:sion)?|rev(?:ision)?|v)\.?\s*\d[\d.]*)$"
     doc_num_pattern = r"(?:\s*[-_:]*\s*[A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)$"
     
     while True:
@@ -107,7 +143,7 @@ def extract_from_title_page(text: str) -> dict:
         meta["document_number"] = m.group(1).strip()
 
     # --- Version / Revision ---
-    m = re.search(r"(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)", t, re.IGNORECASE)
+    m = re.search(r"(?<![^\W\d_])(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)", t, re.IGNORECASE)
     if m:
         meta["version_number"] = m.group(1).strip()
     else:
@@ -133,14 +169,14 @@ def extract_from_title_page(text: str) -> dict:
 _LANG_PATTERNS = {
     "en": {
         "document_number": [r"Number\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)"],
-        "version_number":  [r"(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
+        "version_number":  [r"(?<![^\W\d_])(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
                             r"(\d{1,2})\s+(?:Release|Draft)"],
         "document_title":  [r"Title\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)"],
     },
     "de": {
         "document_number": [r"Nummer\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)",
                             r"Number\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)"],
-        "version_number":  [r"(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
+        "version_number":  [r"(?<![^\W\d_])(?:v(?:er(?:sion)?)?|rev(?:ision)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
                             r"(\d{1,2})\s+(?:Freigabe|Entwurf)"],
         "document_title":  [r"Titel\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)",
                             r"Title\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)"],
@@ -149,7 +185,7 @@ _LANG_PATTERNS = {
         "document_number": [r"Numero\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)",
                             r"Codice\s*[:\-]?\s*(?:[A-Za-z]+\s+)*([A-Z]{2,10}[-_]\d{2,}(?:[-_]\d+)*)",
                             r"Number\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)"],
-        "version_number":  [r"(?:v(?:er(?:sion)?)?|rev(?:isione)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
+        "version_number":  [r"(?<![^\W\d_])(?:v(?:er(?:sion)?)?|rev(?:isione)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
                             r"(\d{1,2})\s+(?:Rilascio|Bozza)"],
         "document_title":  [r"Titolo\s*(?:locale)?\s*[:\-]\s*([^\n]+)",
                             r"Title\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)",
@@ -158,7 +194,7 @@ _LANG_PATTERNS = {
     "pt": {
         "document_number": [r"N[uú]mero\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)",
                             r"Number\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)"],
-        "version_number":  [r"(?:v(?:er(?:s[aã]o)?)?|rev(?:is[aã]o)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
+        "version_number":  [r"(?<![^\W\d_])(?:v(?:er(?:s[aã]o)?)?|rev(?:is[aã]o)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
                             r"(\d{1,2})\s+(?:Lan[çc]amento|Rascunho)"],
         "document_title":  [r"T[ií]tulo\s*(?:Local)?\s*[:\-]\s*([^\n]+)",
                             r"Title\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)"],
@@ -166,7 +202,7 @@ _LANG_PATTERNS = {
     "es": {
         "document_number": [r"N[uú]mero\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)",
                             r"Number\s*[:\-]\s*([A-Z]{2,10}[-_]\d{3,}(?:[-_]\d+)*)"],
-        "version_number":  [r"(?:v(?:er(?:si[oó]n)?)?|rev(?:isi[oó]n)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
+        "version_number":  [r"(?<![^\W\d_])(?:v(?:er(?:si[oó]n)?)?|rev(?:isi[oó]n)?)\.?\s*[:\-]?\s*(\d[\d.]*)",
                             r"(\d{1,2})\s+(?:Lanzamiento|Borrador)"],
         "document_title":  [r"T[ií]tulo\s*(?:Local)?\s*[:\-]\s*([^\n]+)",
                             r"Title\s*(?:\([A-Z]{2}\))?\s*[:\-]\s*([^\n]+)"],
@@ -255,7 +291,7 @@ def extract_version_from_dynamic_prefixes(text: str) -> dict:
         safe_prefixes = "|".join([re.escape(p) for p in prefixes])
         
         # Match the prefix followed by numbers
-        pattern = rf"(?:{safe_prefixes})\s*(\d{{1,3}})"
+        pattern = rf"(?<![^\W\d_])(?:{safe_prefixes})\s*(\d{{1,3}})"
         
         m = re.search(pattern, text, re.IGNORECASE)
         if m:

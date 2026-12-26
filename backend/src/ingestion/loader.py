@@ -184,6 +184,12 @@ def _extract_metadata(pdf_path: str, language: str) -> dict:
                 t, _ = _get_page_text(p)
                 extra_texts.append(t)
 
+            # Title-page values written as "(cid:NN)" codes are decoded for metadata reading
+            # (only text read here; the document content is processed separately, unchanged).
+            from .metadata_extractor import decode_cid_text
+            p1_text = decode_cid_text(p1_text)
+            extra_texts = [decode_cid_text(t) for t in extra_texts]
+
             # ==============================================================
             # PATH A: Title page detected
             # ==============================================================
