@@ -1,4 +1,4 @@
-# FASA — Fast AI SOP Assistant
+# FASA - Fast AI SOP Assistant
 
 **Production Deployment & Operations Guide**
 
