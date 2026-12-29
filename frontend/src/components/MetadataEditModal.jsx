@@ -198,7 +198,9 @@ const MetadataEditModal = ({ open, sops, onFinalized }) => {
                       <span className="text-sm font-semibold text-slate-300 truncate" title={row.original_filename}>{row.original_filename}</span>
                       {row.status && (
                         <span className={`ml-auto flex-shrink-0 text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${(STATUS_TAGS[row.status] || STATUS_TAGS.Inactive).cls}`}>
-                          {(STATUS_TAGS[row.status] || { label: row.status }).label}
+                          {row.status === 'PendingReview' && row.previous_status
+                            ? `Pending Review — returns to ${row.previous_status} on approval`
+                            : (STATUS_TAGS[row.status] || { label: row.status }).label}
                         </span>
                       )}
                     </div>

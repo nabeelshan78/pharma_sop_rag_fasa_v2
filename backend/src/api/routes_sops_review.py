@@ -229,6 +229,13 @@ def _pending_review_documents(status_data: dict) -> list:
         print(f"Content integrity reports could not be read: {e}")
         integrity = {}
 
+    from src.ingestion import reindex_state
+    try:
+        remembered = reindex_state.get_many([sop_id for sop_id, d in docs_now.items() if d[5] == "PendingReview"])
+    except Exception as e:
+        print(f"Re-index status could not be read: {e}")
+        remembered = {}
+
     def _as_item(db_doc):
         item = {
             "sop_id": db_doc[0],
@@ -241,6 +248,9 @@ def _pending_review_documents(status_data: dict) -> list:
         if db_doc[5] == "PendingReview":
             # Differences between the PDF and the indexed text that the reviewer must compare
             item["content_integrity"] = content_integrity.public_summary(integrity.get(db_doc[0]))
+            # Approved before a Full Re-Index: the signed approval returns it to that status
+            if remembered.get(db_doc[0]):
+                item["previous_status"] = remembered[db_doc[0]]
         return item
 
     result, seen = [], set()
@@ -639,6 +649,11 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
         except Exception as e:
             print(f"[WARN] Content review decision not stored for {sop_id}: {e}")
         content_excluded.append(sop_id)
+        try:
+            from src.ingestion import reindex_state
+            reindex_state.forget(sop_id)     # excluded by the reviewer: its earlier approval no longer applies
+        except Exception as e:
+            print(f"[WARN] Re-index status not cleared for {sop_id}: {e}")
         log_audit_event(
             event_category="SOP",
             event_action="SOP_CONTENT_EXCLUDED",
@@ -800,6 +815,12 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
 
     for item, doc in to_approve:
         final_status, superseded, undetermined = _plan_approval(item.sop_id, item.doc_number, item.version)
+        # A document that was approved before a Full Re-Index returns to exactly that status:
+        # a withdrawn (Inactive) document is never activated by this approval.
+        from src.ingestion import reindex_state
+        withdrawn_before_reindex = reindex_state.get(item.sop_id) == "Inactive"
+        if withdrawn_before_reindex:
+            final_status, superseded, undetermined = "Inactive", [], []
 
         # (a) Deactivate the superseded version(s) first
         deactivated = []
@@ -880,6 +901,8 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
             notices.append(f"{item.doc_number} version {item.version} ({doc[1]}) was approved as Inactive: its order "
                            f"against the active {active_desc} could not be determined, so the active version was kept. "
                            f"If this is the newer version, deactivate the active one and activate this one in the SOP list.")
+        elif withdrawn_before_reindex:
+            approval_note = "Inactive: the document was withdrawn (Inactive) before the Full Re-Index and stays withdrawn"
         elif final_status == "Inactive":
             approval_note = "Inactive because a newer approved version exists"
         else:
@@ -935,6 +958,10 @@ async def update_sops_metadata(request: Request, payload: MetadataUpdateRequest,
             )
 
         approvals.append({"sop_id": item.sop_id, "status_after": final_status, "superseded": superseded_ids})
+        try:
+            reindex_state.forget(item.sop_id)
+        except Exception as e:
+            print(f"[WARN] Re-index status not cleared for {item.sop_id}: {e}")
 
     # --- 4. SIGNED APPROVAL RECORD (always written, even if nothing changed) ---
     finalize_details = {

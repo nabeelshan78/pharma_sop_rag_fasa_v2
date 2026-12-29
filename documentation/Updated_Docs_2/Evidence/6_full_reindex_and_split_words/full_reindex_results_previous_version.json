@@ -1,0 +1,66 @@
+{
+  "note": "Same scenario run with the previously delivered version (git 245aa77); it stops after test 2 because the approved state is already lost.",
+  "results": [
+    {
+      "test": "0. Setup",
+      "expected": "3 SOPs approved (balance title corrected by QA), cleaning SOP withdrawn (Inactive)",
+      "actual": {
+        "approve_http": 200,
+        "withdraw_http": 200,
+        "extracted_title_balance": "Synthetic Balance Calibration",
+        "registry": {
+          "000000000000001": [
+            "Balance Calibration (title corrected by QA)",
+            "Active"
+          ],
+          "000000000000002": [
+            "Synthetic Cleaning Of Benches",
+            "Inactive"
+          ],
+          "000000000000003": [
+            "Synthetic Waste Disposal",
+            "Active"
+          ]
+        }
+      },
+      "passed": true
+    },
+    {
+      "test": "1. Full Re-Index keeps approved metadata and statuses",
+      "expected": "Registry identical before/after (corrected title kept, withdrawn SOP still Inactive); vector store statuses = registry",
+      "actual": {
+        "registry_identical": false,
+        "balance_title": "Synthetic Balance Calibration",
+        "cleaning_status": "PendingReview",
+        "vector_statuses": {
+          "000000000000002": [
+            "PendingReview"
+          ],
+          "000000000000001": [
+            "PendingReview"
+          ],
+          "000000000000003": [
+            "PendingReview"
+          ]
+        }
+      },
+      "passed": false
+    },
+    {
+      "test": "2. Signing the review window after the re-index",
+      "expected": "No document changes status or metadata; withdrawn SOP stays Inactive; earlier approvals not repeated",
+      "actual": {
+        "http": 200,
+        "listed": {
+          "000000000000001": "PendingReview",
+          "000000000000002": "PendingReview",
+          "000000000000003": "PendingReview"
+        },
+        "registry_identical": false,
+        "SOP_APPROVED_before": 3,
+        "SOP_APPROVED_after": 6
+      },
+      "passed": false
+    }
+  ]
+}

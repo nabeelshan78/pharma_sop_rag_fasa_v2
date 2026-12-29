@@ -498,10 +498,11 @@ def delete_document_record(sop_id):
     try:
         c = conn.cursor()
         c.execute("DELETE FROM documents WHERE sop_id = ?", (sop_id,))
-        try:
-            c.execute("DELETE FROM content_integrity WHERE sop_id = ?", (sop_id,))
-        except sqlite3.OperationalError:
-            pass  # table not present (database restored from an older backup)
+        for table in ("content_integrity", "reindex_previous_status"):
+            try:
+                c.execute(f"DELETE FROM {table} WHERE sop_id = ?", (sop_id,))
+            except sqlite3.OperationalError:
+                pass  # table not present (not created yet, or database restored from an older backup)
         conn.commit()
     except Exception:
         conn.rollback()

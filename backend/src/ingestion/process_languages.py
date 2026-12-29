@@ -135,6 +135,83 @@ _ATTACHMENT_ITEM_RE = re.compile(
     r"(?:[A-Z]|[IVX]{1,4}|\d{1,3})\b", re.IGNORECASE)
 
 
+# --- Words split at a line break ("calibra-\ntion") ---
+# A hyphen at a line break is either a split word ("calibra-" / "tion") or a real hyphen
+# ("2-" / "8 °C", "PROC-" / "000123", "quality-" / "related"). The decision uses the document's
+# own words (its vocabulary): see _keep_line_hyphen.
+_LINE_HYPHEN = re.compile(r'([^\W_]+)-\n\s*([^\W_]+)')
+_DOC_VOCABULARY = ContextVar("fasa_document_vocabulary", default=None)
+
+
+def build_document_vocabulary(text: str) -> dict:
+    """
+    Words and hyphenated word pairs used in a document. Word fragments next to a hyphen at a line
+    break are left out (they are not words of their own).
+    """
+    text = _LINE_HYPHEN.sub(" ", text or "")
+    words = {w.lower() for w in re.findall(r"[^\W\d_]{2,}", text)}
+    pairs = set()
+    for compound in re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)+", text):
+        parts = compound.lower().split("-")
+        pairs.update(f"{parts[i]}-{parts[i + 1]}" for i in range(len(parts) - 1))
+    return {"words": words, "hyphen_pairs": pairs}
+
+
+# Word endings that never stand alone: a fragment starting with one of them after a line-break
+# hyphen is the rest of a split word ("calibra-" + "tion", "Verantwort-" + "lichkeiten").
+_SPLIT_WORD_ENDINGS = (
+    "tion", "sion", "ment", "ness", "ance", "ence", "ancy", "ency", "able", "ible", "ity", "ities", "ing",
+    "ure", "ous", "ive", "ally", "ically", "ology", "ization", "isation",                 # English
+    "ung", "keit", "heit", "lich", "schaft", "isch", "ierung",                           # German
+    "zione", "zioni", "mento", "menti", "mente", "bile", "bili", "tà",                   # Italian
+    "ción", "cion", "miento", "dad", "ble",                                              # Spanish
+    "ção", "ções", "dade",                                                                # Portuguese
+)
+
+
+def _keep_line_hyphen(before: str, after: str, vocabulary) -> bool:
+    """
+    True: real hyphen, kept ("2-8", "PROC-000123", "Social-Media", "GMP-documents", "quality-related").
+    False: split word, joined ("calibra" + "tion" -> "calibration").
+    A word is joined only with evidence that it was split: the joined word is used elsewhere in the
+    document, or the second part is a word ending that never stands alone. Otherwise the hyphen is kept.
+    """
+    if any(ch.isdigit() for ch in before + after):
+        return True                                   # ranges, codes, numbers
+    if after[:1].isupper():
+        return True                                   # "Social-Media", "Screening-Aktivitäten"
+    if len(before) >= 2 and before.isupper():
+        return True                                   # acronyms and codes: "GMP-documents"
+    b, a = before.lower(), after.lower()
+    vocabulary = vocabulary or {"words": set(), "hyphen_pairs": set()}
+    if f"{b}-{a}" in vocabulary["hyphen_pairs"]:
+        return True                                   # written with a hyphen elsewhere in the document
+    if b + a in vocabulary["words"]:
+        return False                                  # written as one word elsewhere: "calibration"
+    if len(b) >= 2 and len(a) >= 2 and b in vocabulary["words"] and a in vocabulary["words"]:
+        return True                                   # two words of the document: "face-to", "holding-platform"
+    if a.startswith(_SPLIT_WORD_ENDINGS):
+        return False                                  # "-tion", "-ment", "-ung", "-zione", ...: split word
+    return True                                       # no evidence of a split: the hyphen is kept
+
+
+def resolve_line_hyphens(text: str, vocabulary=None) -> str:
+    """Joins words split at a line break and keeps real hyphens (line break removed in both cases)."""
+    if not text or "-\n" not in text:
+        return text
+    vocabulary = vocabulary if vocabulary is not None else _DOC_VOCABULARY.get()
+
+    def _replace(m):
+        before, after = m.group(1), m.group(2)
+        return f"{before}-{after}" if _keep_line_hyphen(before, after, vocabulary) else f"{before}{after}"
+    for _ in range(5):                                # "a-\nb-\nc": overlapping cases
+        new = _LINE_HYPHEN.sub(_replace, text)
+        if new == text:
+            break
+        text = new
+    return text
+
+
 def _next_section_ids(section_id: str) -> set:
     """Section numbers that follow section_id at the same or a higher level: "8.1" -> {"9", "8.2"}."""
     if not section_id:
@@ -250,15 +327,17 @@ class BaseSOPProcessor:
         return not is_sentence
 
     @staticmethod
-    def _smart_unwrap_paragraphs(text: str) -> str:
+    def _smart_unwrap_paragraphs(text: str, vocabulary=None) -> str:
         """
         Intelligently joins text lines artificially wrapped by the PDF parser,
         preserving intentional line breaks for tables, lists, and headers.
         """
         # 1. Hyphen at a line break.
-        # MEANING PRESERVATION: after a letter or digit the hyphen is KEPT and only the line
-        # break is removed, so ranges ("2-\n8 °C" -> "2-8 °C"), identifiers ("PROC-\n000123" ->
-        # "PROC-000123") and hyphenated terms ("quality-\nrelated") keep their meaning.
+        # MEANING PRESERVATION: ranges ("2-\n8 °C" -> "2-8 °C"), identifiers ("PROC-\n000123" ->
+        # "PROC-000123") and hyphenated terms ("quality-\nrelated") keep their hyphen; words split
+        # at the line end are joined ("calibra-\ntion" -> "calibration"). See _keep_line_hyphen.
+        text = resolve_line_hyphens(text, vocabulary)
+        # After a letter or digit, before anything else (e.g. "2-\n(a)"): hyphen kept.
         text = re.sub(r'(?<=[^\W_])-\n\s*', '-', text)
         # A spaced dash at the end of a line ("SUP-000456 -\nSubmission") is kept as " - ".
         text = re.sub(r'(?<=\S) -\n\s*', ' - ', text)
@@ -496,7 +575,7 @@ class BaseSOPProcessor:
         # 1. SANITIZE CELLS AND NORMALIZE GRID
         cleaned_table = []
         for row in table_data:
-            clean_row = [str(cell).replace('\n', ' ').strip() if cell else "" for cell in row]
+            clean_row = [resolve_line_hyphens(str(cell)).replace('\n', ' ').strip() if cell else "" for cell in row]
             cleaned_table.append(clean_row)
 
         max_cols = max(len(row) for row in cleaned_table)
@@ -890,6 +969,24 @@ class BaseSOPProcessor:
         return page_nodes, source
 
     def _process_pages_impl(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")):
+        """Builds the document's vocabulary (for words split at line breaks), then processes the pages."""
+        token = _DOC_VOCABULARY.set(self._document_vocabulary(pdf_path))
+        try:
+            return self._process_pages_run(pdf_path, sop_meta, img_output_dir)
+        finally:
+            _DOC_VOCABULARY.reset(token)
+
+    @staticmethod
+    def _document_vocabulary(pdf_path: str) -> dict:
+        try:
+            import fitz
+            with fitz.open(pdf_path) as doc:
+                return build_document_vocabulary("\n".join(page.get_text() for page in doc))
+        except Exception as e:
+            print(f"      [Hyphens] Document vocabulary not available ({e}); split words are joined by the basic rule.")
+            return build_document_vocabulary("")
+
+    def _process_pages_run(self, pdf_path: str, sop_meta: dict, img_output_dir: Path = Path("extracted_images")):
         """
         The standard page processing (unchanged logic). Returns
         (page_nodes, page_dict, routing strategy, number of distinct sections).

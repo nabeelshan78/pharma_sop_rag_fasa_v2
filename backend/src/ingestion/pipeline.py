@@ -57,6 +57,32 @@ def _mark_ingestion_failed(sop_id: str, filename: str, original_filename: str, r
         print(f"   ⚠️ Could not write the ingestion failure to the audit trail: {e}")
 
 
+def _restore_approved_status(sop_id: str, approved_status: str, integrity_report: dict, index_pipe) -> str:
+    """
+    After a Full Re-Index of an approved document: gives it back its approved status (vector store
+    first, then registry), unless its content check reports differences (or could not run): then it
+    goes to Pending Review for the reviewer, and the signed approval returns it to the remembered status.
+    The registry metadata is not changed. Returns the document's status.
+    """
+    from src.ingestion import reindex_state
+    if integrity_report.get("status") == "ok":
+        try:
+            from qdrant_client.http import models as rest_models
+            index_pipe.db_manager.client.set_payload(
+                collection_name=CFG.COLLECTION_NAME,
+                payload={"status": approved_status},
+                points=rest_models.Filter(must=[rest_models.FieldCondition(
+                    key="sop_id", match=rest_models.MatchValue(value=sop_id))]),
+            )
+            change_document_status(sop_id, approved_status)
+            reindex_state.forget(sop_id)
+            return approved_status
+        except Exception as e:
+            print(f"   ⚠️ Approved status could not be restored for {sop_id} ({e}); the document goes to Pending Review.")
+    change_document_status(sop_id, "PendingReview")
+    return "PendingReview"
+
+
 def _run_content_integrity_check(file_path: str, sop_id: str, chunk_count: int, index_pipe) -> dict:
     """Runs and stores the content integrity check of one indexed document (never raises)."""
     from src.ingestion import content_integrity
@@ -115,16 +141,11 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
             index_pipe.db_manager.ensure_collection_exists()
             print("   ✅ Vector Collection Re-created")
 
-            # Wipe Status (Safety reset)
             time.sleep(1) # Give DB a moment to breathe
-            
-            # Reset all DB documents to Pending
-            # (except documents whose deletion was started but not finished: they must not come back)
-            docs = get_all_documents()
-            for doc in docs:
-                if doc[5] == "Deleting":
-                    continue
-                change_document_status(doc[0], "Pending")
+
+            # DOCUMENT CONTROL: the registry is NOT reset. Approved documents (Active / Inactive)
+            # keep their status, approved metadata and history; only their search data is rebuilt
+            # below. (Documents whose deletion was started are skipped below.)
             
         except Exception as e:
             print(f"❌ Wipe Failed: {e}")
@@ -178,6 +199,15 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
             continue
             
         original_filename = doc_info[1]
+
+        # FULL RE-INDEX OF AN APPROVED DOCUMENT: its approved metadata and status are kept.
+        # The status is remembered first (survives an interrupted run) and given back after re-indexing.
+        from src.ingestion import reindex_state
+        remembered_status = reindex_state.get(sop_id) if not incremental else None
+        approved_status = doc_info[5] if doc_info[5] in reindex_state.APPROVED_STATUSES else remembered_status
+        keep_approval = (not incremental) and approved_status in reindex_state.APPROVED_STATUSES
+        if keep_approval:
+            reindex_state.remember(sop_id, approved_status)
         
         try:
             # A. Ingest (Parse PDF -> Nodes) - ~10% of the file's workload
@@ -196,9 +226,20 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                 if not extracted_title or extracted_title.isdigit() or extracted_title == "Unknown Title":
                     extracted_title = original_filename.replace(".pdf", "").replace("_", " ")
 
+                if keep_approval:
+                    # The approved (and possibly manually corrected) metadata is kept: the values
+                    # read again from the PDF are not used for an approved document.
+                    extracted_doc_num = doc_info[2] or extracted_doc_num
+                    extracted_title = doc_info[3] or extracted_title
+                    extracted_version = doc_info[4] or extracted_version
+                    for node in nodes:
+                        node.metadata["document_number"] = extracted_doc_num
+                        node.metadata["version_number"] = extracted_version
+
                 # --- FIX 1: VERSION COLLISION OVERRIDE ---
                 # Only run collision logic if we actually know what the document is.
-                if extracted_doc_num != "Unknown Doc":
+                # (Not for an approved document being re-indexed: it is not a new version.)
+                if extracted_doc_num != "Unknown Doc" and not keep_approval:
                     siblings = get_documents_by_doc_number(extracted_doc_num)
                     exact_match = any(sib[1] == extracted_version and sib[0] != sop_id for sib in siblings)
                     
@@ -325,7 +366,11 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                     # (PUT /sops/metadata in main.py). Until then, the currently approved
                     # version of the SOP (if any) stays available unchanged.
                     # =================================================================
-                    update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "PendingReview")
+                    if keep_approval:
+                        final_status = _restore_approved_status(sop_id, approved_status, integrity_report, index_pipe)
+                    else:
+                        update_document_metadata(sop_id, extracted_doc_num, extracted_title, extracted_version, "PendingReview")
+                        final_status = "PendingReview"
 
                     if audit_context:
                         from src.audit.logger import log_audit_event
@@ -334,8 +379,14 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                             "title": extracted_title,
                             "version_parsed": extracted_version,
                             "sop_id": sop_id,
-                            "status": "PendingReview"
+                            "status": final_status
                         }
+                        if keep_approval:
+                            indexed_details["full_reindex"] = {
+                                "approved_status_before": approved_status,
+                                "status_after": final_status,
+                                "metadata": "approved document number, title and version kept",
+                            }
                         # Traceability: recorded only for documents structured by the repair-mode fallback
                         if nodes[0].metadata.get("structure_repair"):
                             indexed_details["structure_repair"] = nodes[0].metadata["structure_repair"]
@@ -356,7 +407,10 @@ def run_ingestion_pipeline(data_dir=CFG.DATA_DIR, incremental=True, rag_engine_i
                         )
 
                     update_ui_status(base_percent + file_weight, f"Saved ({current_step}/{total_files}): {original_filename}")
-                    print(f"   ✅ Indexed: {filename} ({original_filename}) -> PendingReview (awaiting signed metadata approval)")
+                    if final_status == "PendingReview":
+                        print(f"   ✅ Indexed: {filename} ({original_filename}) -> PendingReview (awaiting signed metadata approval)")
+                    else:
+                        print(f"   ✅ Re-indexed: {filename} ({original_filename}) -> {final_status} (approved status and metadata kept)")
                 else:
                     print(f"   ⚠️ Indexing returned None for {filename}")
                     _mark_ingestion_failed(sop_id, filename, original_filename,

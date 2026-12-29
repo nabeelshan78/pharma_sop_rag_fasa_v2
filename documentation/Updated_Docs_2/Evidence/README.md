@@ -1,6 +1,6 @@
-# FASA 1.0 — Evidence for the checks of 25 December
+# FASA 1.0 — Evidence for the checks of 25 December and the fixes of 29 December
 
-All tests used **synthetic documents** and a **disposable installation** (temporary database and data folder, and a separate, isolated Qdrant 1.20.2 container). No existing system or backup was used or changed. The build is identified in `BUILD.json`: base commit and SHA-256 of every changed file. The delivery commit and the delivery zip SHA-256 are given in the delivery message.
+All tests used **synthetic documents** and a **disposable installation** (temporary database and data folder, and a separate, isolated Qdrant 1.20.2 container). No existing system or backup was used or changed. The build is identified in `BUILD.json`: base commit and SHA-256 of every changed file (the list of the 25 December update is kept under `update_of_25_december`). The delivery commit and the delivery zip SHA-256 are given in the delivery message.
 
 ## 1. Meaning of the source text (`1_meaning_preservation/`)
 
@@ -70,3 +70,22 @@ Files:
 ## 5. Earlier suites (`5_regression_suites_summary.json`)
 
 All suites passed, except the 2 expected differences in the rerank suite: that suite checks the old default setting, and the setting is now on by default.
+
+## 6. Full Re-Index and words split across line breaks (`6_full_reindex_and_split_words/`)
+
+Four synthetic English PDFs are in `synthetic_pdfs/`. The tests used the real ingestion, an isolated Qdrant and the real API.
+
+Full Re-Index (`full_reindex_results_new_version.json`), all passed:
+0. Setup: 3 SOPs approved (one title corrected by QA), one SOP withdrawn (Inactive).
+1. Full Re-Index: registry identical before and after (corrected title kept, withdrawn SOP still Inactive); vector store statuses equal the registry.
+2. Signing the review window after the re-index: nothing changes; no approval is repeated (SOP_APPROVED 3 → 3).
+3. Content difference on the withdrawn SOP: Pending Review, shown as "returns to Inactive on approval"; Inactive again after signing.
+4. Re-index interrupted, then run again: nothing lost; everything restored by the next run.
+5. New document during a Full Re-Index: normal approval (Pending Review, Active after signing); approved documents unchanged.
+
+`full_reindex_results_previous_version.json`: the previously delivered version reproduces the reported problem (corrected title lost, every document in Pending Review, signing approved all of them again: SOP_APPROVED 3 → 6).
+
+Split words (`split_words_results_*.json`): with the new version "calibra-tion" and "investiga-tion" are indexed as "calibration" and "investigation", while "quality-related", "2-8 °C", "PROC-000123", "Social-Media", "Non-conformities" and "face-to-face" are unchanged; content check passed. The previous version kept "calibra-tion" and "investiga-tion".
+
+`regression_47_real_sops_summary.json`: 47 real SOPs, previous vs new version: 31 identical, 16 changed only in table cells ("so- called" → "so-called"); content check 0 differences.
+

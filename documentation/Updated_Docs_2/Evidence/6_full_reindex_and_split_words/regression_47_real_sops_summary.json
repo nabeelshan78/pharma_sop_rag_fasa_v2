@@ -1,0 +1,13 @@
+{
+  "description": "47 SOP PDFs provided during the project (names not listed: real documents), processed by the previously delivered version (git 245aa77) and the new version; chunk texts compared.",
+  "pdfs": 47,
+  "identical_chunks": 31,
+  "changed": 16,
+  "kind_of_change": "only table cells where a real hyphen at a line break became 'hyphen + space' (e.g. 'so- called' -> 'so-called', 'AI- 2025-4566' -> 'AI-2025-4566', 'Self- Service' -> 'Self-Service')",
+  "headings_and_sections_identical": "46 of 47 (in one document a chunk's page range moved by one word)",
+  "text_lost_by_the_new_version": 0,
+  "content_integrity_check_on_new_version": {
+    "documents": 47,
+    "differences_reported": 0
+  }
+}

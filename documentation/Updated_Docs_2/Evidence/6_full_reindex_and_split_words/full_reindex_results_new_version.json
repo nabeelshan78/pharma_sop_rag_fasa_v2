@@ -1,0 +1,129 @@
+[
+  {
+    "test": "0. Setup",
+    "expected": "3 SOPs approved (balance title corrected by QA), cleaning SOP withdrawn (Inactive)",
+    "actual": {
+      "approve_http": 200,
+      "withdraw_http": 200,
+      "extracted_title_balance": "Synthetic Balance Calibration",
+      "registry": {
+        "000000000000001": [
+          "Balance Calibration (title corrected by QA)",
+          "Active"
+        ],
+        "000000000000002": [
+          "Synthetic Cleaning Of Benches",
+          "Inactive"
+        ],
+        "000000000000003": [
+          "Synthetic Waste Disposal",
+          "Active"
+        ]
+      }
+    },
+    "passed": true
+  },
+  {
+    "test": "1. Full Re-Index keeps approved metadata and statuses",
+    "expected": "Registry identical before/after (corrected title kept, withdrawn SOP still Inactive); vector store statuses = registry",
+    "actual": {
+      "registry_identical": true,
+      "balance_title": "Balance Calibration (title corrected by QA)",
+      "cleaning_status": "Inactive",
+      "vector_statuses": {
+        "000000000000003": [
+          "Active"
+        ],
+        "000000000000001": [
+          "Active"
+        ],
+        "000000000000002": [
+          "Inactive"
+        ]
+      }
+    },
+    "passed": true
+  },
+  {
+    "test": "2. Signing the review window after the re-index",
+    "expected": "No document changes status or metadata; withdrawn SOP stays Inactive; earlier approvals not repeated",
+    "actual": {
+      "http": 200,
+      "listed": {
+        "000000000000001": "Active",
+        "000000000000002": "Inactive",
+        "000000000000003": "Active"
+      },
+      "registry_identical": true,
+      "SOP_APPROVED_before": 3,
+      "SOP_APPROVED_after": 3
+    },
+    "passed": true
+  },
+  {
+    "test": "3. Re-index with a content difference on the withdrawn SOP",
+    "expected": "That SOP goes to Pending Review (out of AI use), the window says it returns to Inactive; after signing it is Inactive again (never activated); others keep their status",
+    "actual": {
+      "status_during_review": "PendingReview",
+      "vector_during_review": [
+        "PendingReview"
+      ],
+      "label_previous_status": "Inactive",
+      "sign_http": 200,
+      "status_after_signing": "Inactive",
+      "others": [
+        "Active",
+        "Active"
+      ],
+      "remembered_left": {}
+    },
+    "passed": true
+  },
+  {
+    "test": "4. Re-index interrupted, then run again",
+    "expected": "After the stop no approved status or metadata is lost; the next run restores everything; nothing left remembered",
+    "actual": {
+      "after_stop": {
+        "000000000000001": "Active",
+        "000000000000002": "Inactive",
+        "000000000000003": "Active"
+      },
+      "remembered_after_stop": {
+        "000000000000002": "Inactive"
+      },
+      "after_rerun_identical": true,
+      "vector_statuses": {
+        "000000000000001": [
+          "Active"
+        ],
+        "000000000000002": [
+          "Inactive"
+        ],
+        "000000000000003": [
+          "Active"
+        ]
+      },
+      "remembered_left": {}
+    },
+    "passed": true
+  },
+  {
+    "test": "5. New document during a Full Re-Index",
+    "expected": "The new document goes through the normal approval (Pending Review with its extracted metadata, Active after signing); the approved documents keep their status and metadata",
+    "actual": {
+      "new_status_before_signing": "PendingReview",
+      "new_metadata": [
+        "PROC-900104",
+        "01"
+      ],
+      "sign_http": 200,
+      "new_status_after": "Active",
+      "approved_unchanged": {
+        "000000000000001": true,
+        "000000000000002": true,
+        "000000000000003": true
+      }
+    },
+    "passed": true
+  }
+]

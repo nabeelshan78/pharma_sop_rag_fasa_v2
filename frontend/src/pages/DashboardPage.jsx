@@ -362,7 +362,7 @@ const DashboardPage = () => {
                   </summary>
                   <div className="mt-3 p-4 bg-yellow-50 rounded-lg border border-yellow-100">
                     <p className="text-xs text-yellow-800 mb-3">
-                      This will delete the entire vector index and re-process all documents from scratch.
+                      This will delete the entire vector index and re-process all documents from scratch. Approved documents keep their status (Active or Inactive) and their approved metadata.
                     </p>
                     <button
                       onClick={() => handleIngest(false)}
